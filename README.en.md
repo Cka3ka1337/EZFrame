@@ -13,16 +13,15 @@ It grew out of [overpressure](https://github.com/overpressure/overpressure), whi
 
 ## What got better
 
-Measured on the same headset before and after, at stock clocks.
+Each line measured on the same headset, before and after one change, at stock clocks.
 
 | | Before | After |
 |---|---|---|
 | Room view over a stream | 75 fps | **90 fps** |
+| VRChat on the headset: the weakest half seconds | 36 fps | **56 fps** |
 | VRChat on the headset: dropped frames in 20 s | 40 | **0–1** |
-| CPU work while streaming, billion cycles a second | about 3.6 | **2.6** |
-| Video decoding while streaming | 7.1 ms | **5.7 ms** |
+| Decoding a streamed frame, with the kernel patch | 9.6–10.4 ms | **5.7 ms** |
 | Controller tracking, share of one core | 39 % | **17 %** |
-| Head tracking lost in 12 s of shaking, after a camera hiccup | 2 and 5 times | **0** |
 | A set-up room after a start in the dark | forgotten | **kept** |
 
 ## What is new
@@ -53,7 +52,7 @@ The full steps, with the one-time switch to development mode, are in [docs/build
 
 ## Not here yet
 
-Eye tracking (in the works), hand tracking and clock control (the switches show, the services are not included), ready builds, other headsets. The Updates page offers overpressure's versions, which replace these changes.
+Eye tracking (in the works), ready builds, other headsets. Hand tracking and overclocking run on our headset but are left out on purpose: the hands' neural nets come from another maker's firmware and are not ours to publish. The Updates page offers overpressure's versions, which replace these changes.
 
 ## License
 
