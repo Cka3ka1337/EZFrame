@@ -1,0 +1,13 @@
+{
+	"driver_picohands": {
+		"enable": true,
+		"headset": "",
+		"hands_back_ms": 50.0,
+		"controller_lead_ms": 15.0,
+		"tracker_lead_ms": 0.0,
+		"align": 0.0,
+		"by_tracker": 0.0,
+		"sight": 0.0,
+		"dark": 0.0
+	}
+}

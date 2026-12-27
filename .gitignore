@@ -2,3 +2,11 @@ out/
 __pycache__/
 *.pyc
 rec/
+
+# hands: скачанное и собранное, сети рук
+work/
+
+# pc: собранный драйвер, перекрашенная модель и проверки
+pc/picohands/bin/
+pc/picohands/resources/rendermodels/
+pc/test/
