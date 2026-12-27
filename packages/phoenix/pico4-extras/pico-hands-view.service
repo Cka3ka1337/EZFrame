@@ -1,0 +1,11 @@
+[Unit]
+Description=The tracked hands: drawn over the picture and sent to the PC
+After=steamvr.service
+PartOf=steamvr.service
+ConditionPathExists=/var/lib/pico4-hands/pico-hands
+[Service]
+ExecStart=/usr/lib/pico4-extras/pico-hands-view
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=steamvr.service

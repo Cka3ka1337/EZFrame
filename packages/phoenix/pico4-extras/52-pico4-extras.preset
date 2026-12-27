@@ -2,3 +2,8 @@ enable pico4-extras-libdrm.service
 enable pico4-extras-webui.service
 enable pico4-extras-vrlink.service
 enable pico4-extras-sound.service
+# These two do nothing until the owner puts their files in place.
+enable pico4-hands.service
+enable pico4-vdecboost.service
+# Every start is stock.
+enable pico4-clocks.service

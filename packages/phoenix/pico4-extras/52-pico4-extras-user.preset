@@ -4,3 +4,4 @@ enable pico-recd.service
 enable pico-shots.service
 enable pico-sofa.service
 enable pico-ui-calm.service
+enable pico-hands-view.service

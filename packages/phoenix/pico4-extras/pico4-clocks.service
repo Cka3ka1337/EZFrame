@@ -1,0 +1,9 @@
+[Unit]
+Description=PICO 4: the clocks page's service (every start is stock)
+After=pico4-vdecboost.service
+[Service]
+ExecStart=/usr/lib/pico4-extras/pico4-clocks.py
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

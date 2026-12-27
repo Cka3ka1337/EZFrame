@@ -1,20 +1,91 @@
 #version 450
-layout(local_size_x=8,local_size_y=8) in; // группа = 32x16 точек: 8 блоков по 4 по X, 8 пар строк по Y
-layout(binding=0) uniform sampler2D src;
-layout(std430,binding=1) readonly buffer L { vec2 node[]; }; // обратная линза по узлам через 16 точек, x<-1 = нет. Прежняя таблица на каждую точку (16 МБ за кадр) стоила половину захвата
-layout(std430,binding=2) writeonly buffer O { uint o[]; };
-layout(std430,binding=3) readonly buffer B { vec4 bg[]; }; // размытое продолжение картинки за кругом линзы (Y,U,V), его готовит процессор по прошлому кадру
-layout(push_constant) uniform P { uint w,h,ew,gw,gn,e0; float sf,eyes,ex,ey,r0,r1; uint bw,bh; } p; // ew: ширина одного глаза, gn: узлов на глаз, r0..r1: мягкий край круга (tan угла), r1=0: без заливки
-float Y(vec3 c){ return 16.0/255.0+dot(c,vec3(0.1826,0.6142,0.0620)); }
-void main(){ uvec2 b=gl_GlobalInvocationID.xy; uint x=b.x*4,y=b.y*2; if(x>=p.w||y>=p.h) return; vec3 c[8]; float m[8],lo=1.0,hi=0.0;
- uint n=x/p.ew,lx=x-n*p.ew;
- // m: сколько заливки в точке. Линза дальше ~52° ничего не показывает: там чёрное и обрывки (25.12 «рыбий хвост», 26.12 «чёрный артефакт» в записи)
- vec2 dt=vec2(p.ex/float(p.ew),p.ey/float(p.h))*2.0,t0=dt*(vec2(lx,y)+0.5)-vec2(p.ex,p.ey);
- for(uint i=0;i<8;i++){ m[i]=p.r1>0.0?smoothstep(p.r0,p.r1,length(t0+dt*vec2(i&3,i>>2))):0.0; lo=min(lo,m[i]); hi=max(hi,m[i]); c[i]=vec3(0); }
- if(lo<1.0){ // блок 4x2 целиком внутри одной клетки сетки
-  uint k=n*p.gn+(y>>4)*p.gw+(lx>>4); float e=float(n+p.e0); vec2 a0=node[k],a1=node[k+1],b0=node[k+p.gw],b1=node[k+p.gw+1]; bool ok=min(min(a0.x,a1.x),min(b0.x,b1.x))>-1.0; vec2 f0=vec2(lx&15,y&15)/16.0;
-  for(uint i=0;i<8;i++){ vec2 f=f0+vec2(i&3,i>>2)/16.0,r=mix(mix(a0,a1,f.x),mix(b0,b1,f.x),f.y); c[i]=ok&&all(greaterThan(r,vec2(0)))&&all(lessThan(r,vec2(1)))?textureLod(src,vec2((r.x+e)*0.5*p.sf+p.eyes,r.y*p.sf),0.0).rgb:vec3(0); } }
- vec3 g=vec3(0); if(hi>0.0){ vec2 q=clamp(vec2((float(x)+2.0)/float(p.w)*float(p.bw),(float(y)+1.0)/float(p.h)*float(p.bh))-0.5,vec2(0),vec2(p.bw,p.bh)-1.001); uvec2 i=uvec2(q); vec2 f=q-vec2(i); uint k=i.y*p.bw+i.x; g=mix(mix(bg[k].xyz,bg[k+1].xyz,f.x),mix(bg[k+p.bw].xyz,bg[k+p.bw+1].xyz,f.x),f.y); }
- o[(y*p.w+x)/4]=packUnorm4x8(vec4(mix(Y(c[0]),g.x,m[0]),mix(Y(c[1]),g.x,m[1]),mix(Y(c[2]),g.x,m[2]),mix(Y(c[3]),g.x,m[3]))); o[((y+1)*p.w+x)/4]=packUnorm4x8(vec4(mix(Y(c[4]),g.x,m[4]),mix(Y(c[5]),g.x,m[5]),mix(Y(c[6]),g.x,m[6]),mix(Y(c[7]),g.x,m[7])));
- vec3 a=(c[0]+c[1]+c[4]+c[5])*0.25,d=(c[2]+c[3]+c[6]+c[7])*0.25; float ma=(m[0]+m[1]+m[4]+m[5])*0.25,md=(m[2]+m[3]+m[6]+m[7])*0.25; const vec3 U=vec3(-0.1006,-0.3386,0.4392),V=vec3(0.4392,-0.3989,-0.0403); float z=128.0/255.0;
- o[(p.w*p.h+(y/2)*p.w+x)/4]=packUnorm4x8(vec4(mix(z+dot(a,U),g.y,ma),mix(z+dot(a,V),g.z,ma),mix(z+dot(d,U),g.y,md),mix(z+dot(d,V),g.z,md))); }
+layout(local_size_x = 8, local_size_y = 8) in; // группа = 32x16 точек: 8 блоков по 4 по X, 8 пар строк по Y
+layout(binding = 0) uniform sampler2D src;
+
+// обратная линза по узлам через 16 точек, x<-1 = нет. Прежняя таблица на каждую точку (16 МБ за кадр) стоила половину
+// захвата
+layout(std430, binding = 1) readonly buffer L
+{
+	vec2 node[];
+};
+
+layout(std430, binding = 2) writeonly buffer O
+{
+	uint o[];
+};
+
+// размытое продолжение картинки за кругом линзы (Y,U,V), его готовит процессор по прошлому кадру
+layout(std430, binding = 3) readonly buffer B
+{
+	vec4 bg[];
+};
+
+// ew: ширина одного глаза, gn: узлов на глаз, r0..r1: мягкий край круга (tan угла), r1=0: без заливки
+layout(push_constant) uniform P
+{
+	uint w, h, ew, gw, gn, e0;
+	float sf, eyes, ex, ey, r0, r1;
+	uint bw, bh;
+}
+
+p;
+
+float Y(vec3 c)
+{
+	return 16.0 / 255.0 + dot(c, vec3(0.1826, 0.6142, 0.0620));
+}
+
+void main()
+{
+	uvec2 b = gl_GlobalInvocationID.xy;
+	uint x = b.x * 4, y = b.y * 2;
+	if (x >= p.w || y >= p.h) {
+		return;
+	}
+	vec3 c[8];
+	float m[8], lo = 1.0, hi = 0.0;
+	uint n = x / p.ew, lx = x - n * p.ew;
+	// m: сколько заливки в точке. Линза дальше ~52° ничего не показывает: там чёрное и обрывки (25.12 «рыбий
+	// хвост», 26.12 «чёрный артефакт» в записи)
+	vec2 dt = vec2(p.ex / float(p.ew), p.ey / float(p.h)) * 2.0, t0 = dt * (vec2(lx, y) + 0.5) - vec2(p.ex, p.ey);
+	for (uint i = 0; i < 8; i++) {
+		m[i] = p.r1 > 0.0 ? smoothstep(p.r0, p.r1, length(t0 + dt * vec2(i & 3, i >> 2))) : 0.0;
+		lo = min(lo, m[i]);
+		hi = max(hi, m[i]);
+		c[i] = vec3(0);
+	}
+	if (lo < 1.0) { // блок 4x2 целиком внутри одной клетки сетки
+		uint k = n * p.gn + (y >> 4) * p.gw + (lx >> 4);
+		float e = float(n + p.e0);
+		vec2 a0 = node[k], a1 = node[k + 1], b0 = node[k + p.gw], b1 = node[k + p.gw + 1];
+		bool ok = min(min(a0.x, a1.x), min(b0.x, b1.x)) > -1.0;
+		vec2 f0 = vec2(lx & 15, y & 15) / 16.0;
+		for (uint i = 0; i < 8; i++) {
+			vec2 f = f0 + vec2(i & 3, i >> 2) / 16.0, r = mix(mix(a0, a1, f.x), mix(b0, b1, f.x), f.y);
+			c[i] = ok && all(greaterThan(r, vec2(0))) && all(lessThan(r, vec2(1)))
+					   ? textureLod(src, vec2((r.x + e) * 0.5 * p.sf + p.eyes, r.y * p.sf), 0.0).rgb
+					   : vec3(0);
+		}
+	}
+	vec3 g = vec3(0);
+	if (hi > 0.0) {
+		vec2 q =
+			clamp(vec2((float(x) + 2.0) / float(p.w) * float(p.bw), (float(y) + 1.0) / float(p.h) * float(p.bh)) - 0.5,
+				  vec2(0), vec2(p.bw, p.bh) - 1.001);
+		uvec2 i = uvec2(q);
+		vec2 f = q - vec2(i);
+		uint k = i.y * p.bw + i.x;
+		g = mix(mix(bg[k].xyz, bg[k + 1].xyz, f.x), mix(bg[k + p.bw].xyz, bg[k + p.bw + 1].xyz, f.x), f.y);
+	}
+	o[(y * p.w + x) / 4] = packUnorm4x8(
+		vec4(mix(Y(c[0]), g.x, m[0]), mix(Y(c[1]), g.x, m[1]), mix(Y(c[2]), g.x, m[2]), mix(Y(c[3]), g.x, m[3])));
+	o[((y + 1) * p.w + x) / 4] = packUnorm4x8(
+		vec4(mix(Y(c[4]), g.x, m[4]), mix(Y(c[5]), g.x, m[5]), mix(Y(c[6]), g.x, m[6]), mix(Y(c[7]), g.x, m[7])));
+	vec3 a = (c[0] + c[1] + c[4] + c[5]) * 0.25, d = (c[2] + c[3] + c[6] + c[7]) * 0.25;
+	float ma = (m[0] + m[1] + m[4] + m[5]) * 0.25, md = (m[2] + m[3] + m[6] + m[7]) * 0.25;
+	const vec3 U = vec3(-0.1006, -0.3386, 0.4392), V = vec3(0.4392, -0.3989, -0.0403);
+	float z = 128.0 / 255.0;
+	o[(p.w * p.h + (y / 2) * p.w + x) / 4] =
+		packUnorm4x8(vec4(mix(z + dot(a, U), g.y, ma), mix(z + dot(a, V), g.z, ma), mix(z + dot(d, U), g.y, md),
+						  mix(z + dot(d, V), g.z, md)));
+}

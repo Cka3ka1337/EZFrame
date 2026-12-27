@@ -1,0 +1,11 @@
+[Unit]
+Description=PICO 4: hand tracking on the compute DSP
+After=pico4-session.service
+RequiresMountsFor=/var
+ConditionPathExists=/var/lib/pico4-hands/pico-hands
+[Service]
+ExecStart=/usr/lib/pico4-extras/pico4-hands.sh
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

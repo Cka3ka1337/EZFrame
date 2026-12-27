@@ -1,10 +1,12 @@
 # What the fork adds around the headset's driver: SteamVR's picture drawn smaller and enlarged by the display
 # controller (a libdrm the compositor sees), the room at night through the tracking cameras, recordings and
-# screenshots of what the lenses show, and a gaze for Steam Link's foveated streaming.
+# screenshots of what the lenses show, a gaze for Steam Link's foveated streaming, the tracked hands' picture and the
+# clocks page's service. What finds the hands and what overclocks the decoder is built by the owner (EZFrame's hands/
+# and kernel/vdecboost); their services stay idle without it.
 pkgname=pico4-extras
 pkgver=2026.12.25
-pkgrel=2
-pkgdesc="PICO 4: scanout scaling, night view, recordings, furniture, gaze for foveated streaming"
+pkgrel=3
+pkgdesc="PICO 4: scanout scaling, night view, recordings, furniture, hands, clocks, gaze for foveated streaming"
 arch=(aarch64)
 url="https://gitlab.freedesktop.org/mesa/drm"
 license=(MIT BSL-1.0 BSD-3-Clause)
@@ -18,6 +20,8 @@ source=("libdrm::git+https://gitlab.freedesktop.org/mesa/drm.git#commit=$_drm"
         pico-ui-calm.py pico-ui-calm.service
         pico-gazefeed.cpp actions.json pico_controller.json
         pico-sofa.cpp pico-floor.h hull.h sofa-actions.json sofa-pico_controller.json
+        pico-hands-view.cpp hand.comp pico_hands.h hands_net.h pico4-hands.sh pico4-hands.service pico-hands-view.service
+        pico4-clocks.py pico4-clocks.service pico4-vdecboost.service test_pico4_clocks.py
         pico4_overlay.hpp pico4_tcam.h pico4_tcam.c pico4_slam_feed.h pico4_lens.h pico4_lens.c pico4_lens_panel.h
         cJSON.c cJSON.h
         pico4-extras-libdrm.service pico-night.service pico-recd.service pico-shots.service pico-gazefeed.service pico-sofa.service
@@ -30,28 +34,39 @@ sha256sums=('SKIP'
             'ad556efdd8c699d9e1e90dab8d9f1b9ca6883f63bd4561b0d3935e05128edb7d'
             'ee9f5c52b2648a9fa2f2b73ee0fcc47371b30b0305bb9ac724c9fdd4d3ea7318'
             '10ce51b9fc826b8dee42f4e555e0550f86402d07cb2ec08078a19187a104688e'
-            'bfa10251267ba245d39918658dee77a20fecc8fdb4fb7d2ce7a373ba4cfd1656'
-            '67dae5359fa70ce7fd109611d5fc94ad411ca021bdcfb8d94c58e658e4d15f0d'
-            '90c5dd9472ce14ce1baaed9d96e052002e4784e3e6a1274eb0709f6dd45e7e7a'
+            '8facb8c0f02df970b79528238640c15e1c813a62c26a257cb04910577348d6ed'
+            'bf85f1535089a1deedffccb0e6f837ae99bf7a1a21867b6f0781e93806137ebd'
+            '0e45f4086da09677a50352ee48addbf189aa12b06ff55f02dbfe93c5d86d2bf4'
             '41e4dd234b063f75418180d5310d2aaec4adcf957fa8d7fae9e64f4dac6caa0d'
             '5abdd4df4d4f85cbd1b45b25f69fd3bdfca2644ee3d0efefda3b6ccb280843f8'
-            '44e2f18f7e6911cede2265d4405e907e13dde7dfaa680ac3a2bae02baf56f8f4'
-            'bc4ef6ce7bb33bac32cc2e1177ae05c9d0ea5e0133b2eb022f69cc772b5577b5'
-            'c647e2d18f52a36af248503c8dc62f0f7b88a72b47f88f470f19a4dd5730bbca'
-            '0fa59aba06f4961f2a6a77896a0257b07e2b8b2c17062f91d78c0de51dd31f60'
+            'a9c69826fefe836917b4cceebcd0d98538fad9ec4365e22996b1844496d10dbd'
+            '1b580c838f8c39b538547eabf430016fd3ce26907ac413446bf354b6c048e045'
+            'dd031ea6d64ed6602cc9c90d2741a4ba08fd670f4198e28a4c5d488a95bc0a2d'
+            '56d241b3e9b455f12aedd306cbc900f5325ec58b736511a6bee2e87708142c61'
             'e4b8a65ae18239e29bb414b095110950105a79138cd39e351912fd1d5656adfd'
-            'bcc94dff73972ce4ffb48c4f452c80ebca6974f90310205d834e47d5735fa48b'
-            'da90eacd28fe465388877e784bd8154950d4896fab74ab9630467044fd0dd63a'
-            'f2c1476e8a732ab1dbf84c443fb805206d6ed51e4608682fd9b9f3be0a818703'
+            '558895fcbaebe8fc2b6c2fa0fe24002719ef3b1b003069d13d3fa565d8e90633'
+            '87532749afeefc1dc04a033c038aa841ef0b03e1aaef0a96e92ec59bd9f74704'
+            '07e5b79ae391b7732aaf3920e1b1490885cb1b350d58bafbe3894331794f21a3'
             'cb69fae47633e23c178ca8a73d0ce00e3dbb320f1d4a22ecc6a1ff48c398e66f'
-            '6f727c978f3a0f7693efe7224ec4273038b7a4781815c1b06647db93f458ad82'
+            'adf59c041fc03342dd9a11a71a38e672ba0e62355b952d0f7147ef7e56a47bf6'
             '89d723badbbe5f2edc36ead1e3e43a156d56080e58b57e69eb0d372dc73c7bd3'
             '86d86c766e57e784d7f9b7a5eacfacf6997c807103a9f4778fcb8a06562a5892'
-            'b05fcfa247c4abf17aae3ef8a8f13e14a187ebaaffc5314de1a02cbd77fb3637'
-            '2be46bc55d4478580ab4d3c331382284d600f08b66e1dedc847c38ab10d328f2'
+            '6348aff2c8b561d31a0ff4b150f807f2f02ef576721be491278170257c5c132c'
+            '38d3021dfe7c5ef4d1ebd8fbc511105a5de174adbd25040fb48bf7f965f1d9a7'
             '4d48cacae7587036dfad52a5a02e30ca9967dd7a216b8e1b77ddf151747bffff'
             '66240580da0f3c0fba0d562acb989815a77a2ed9c4e4631b8f0aae40a4f61289'
             '5ed9cac2e302262174bea69943cb120643603ec27898737113d59899a79a32c1'
+            '0addc034f3e16d96f5c00d1837e45babcfe62ad8b3d127596d306e56a56aee10'
+            '5c0bc869e7ae114bea0bab3fe0a9528d3f97f1d181e2a07c2e3de27b4b3669ab'
+            '6ba42dfe9b1f9c28059bbe7ddc91be31615de8209d1bb85380ee096087ed58ed'
+            'bed16ce47640f9d36551966449ac852f4c31f4b0281a8d2ee6b0b77f8a29d726'
+            '7d15e5c1f26c0cc23d8a0f104b19d3cee3d8aab7f22b8927db9bd554439e1869'
+            '7377674cb1de54d0b86287e143c043668a1e243e27dcfdbba6af1b7f9f955e90'
+            'b912290c5a6b77d4dc2b7866787c5f1175d254f1ba68cab897190424c634d8d8'
+            '07b9577925fbc86ac579c95e5663875de31b69ebf1805d40928d9d274d245a38'
+            'd1507c1ccd9e0f6ef4a12d27974e49b7a9dcf8c99b9128446532e5596e93b2fc'
+            'de61197a0debaebd555da06ee3a613718125c1b15a654e6da714e2c7a3d6e119'
+            'b772a9bbee9e6b344c8273d4855c988d72be0ca27b54b7b634cdc3d4c4247b60'
             '2b4bdc240b8c85db64db06dd7e56803c9902c15a09d311b60e1e96b9e13946ec'
             '46147c0c7d2013e76e4168479651813f462a9ee89e0ba3606427576b24099443'
             '723538607265c89266e50d5a301aabfcdf80b695088f0b73256364638bb83330'
@@ -67,20 +82,20 @@ sha256sums=('SKIP'
             '23a63d9246dc9f69b2b85ac1e250daadc3abb7545a3079d472ca2d75817a8013'
             'f6d1a2b3a2c37ddd868c0b517e4d2252eed3a5f216578e26872ed6b1ee1db1b5'
             '5a43e758b581046f6e43e55f52d67fba51b2d13959e5d5ccbc47369556c4eb51'
-            '971a44e29ccc54af7865faecb3af1d0067f4526e93374ef5f7146db5ee8edebd'
+            '7099dac42489e8eb6892a55c3066babf6b1490a5b812b33bd4f0da7c7502492b'
             '7cfc9fa096537501891afc53732ba515d3a25b0412208686a955e898d9594837'
-            '02aa2b73cfe757b72833fede2b057b412d8b4ed10c67f023eea9898c7eddad9b'
+            '879a8d1b8acd1d4670bda7da3a456666f6039336f573b0df49b61b724c7c39e5'
             '11a4303daa7e357c532a30cbd14bb04daa20922c7d77ab5bfd484e520dcff41e'
             '9d61203b440e9bf5a702f66e81bf0b8bbe52fd1d4031e3c393192167e76c6196'
-            '39092e4910f4f3682315e166b7ade8b01db4cf5e7666901059e46b35077f0369'
-            'e741bb653a3f9591ce799de15379b65b6d9707bf438c8ef106a2e5c6224a439c'
+            'fe11ed48f38679d511c01433dd4cf859bca618e3ea71d92391333e8c29059287'
+            '114103a2358ea6b07dbe32e522b7e7e7475b1d96dba483cd63e53ddb000f8ef0'
             '83b565faaf4fbb0598e95e6a64e8cb6b1167941357e764977b6aadf801ff4240'
             '1ddcc434be9b70331fcc353a6a6abf2d9e4d2a6f31b77c9c665e32a76cea2f46'
             '9a3bfdc49c7d443ff39c777f6c72c2ebac40bd346a41d203eeb7ea100404187d'
             '2e0ecbd482097cf44b8979cfb1f761f6279a11be6c3ce086d000c20b1ca489c5'
             '571dca9facdec1576f8db52e268300c18566260df0aec4180d1a111c921e3c6d'
-            '73eb73b52df2c00665fc064d6f02b1804edf5b26ad6b173fd129dc6f5d1cd18a'
-            '4a66c2e15d7b958137152ae6990f4450215202ab11003f0eb7e7a1b6857e0d8c'
+            '5182c755d63af3928a0880ca8da49c822bde07b6746c400d5fb3f49d1aca3674'
+            '5e3e4c7077d984013ce64255305c42c41d0ab0e7dbe34d85c41207e05a0b3c70'
             '06b916a9ee49ec493fd783bdf74050850edb81706849bbf4930e9b729429cc94')
 
 prepare() {
@@ -105,6 +120,10 @@ build() {
   ${CXX:-c++} $flags $(pkg-config --cflags cairo) -o pico-recd pico-recd.cpp -lcairo -lvulkan -ldl -lm
   # shellcheck disable=SC2086,SC2046
   ${CXX:-c++} $flags $(pkg-config --cflags cairo) -o pico-sofa pico-sofa.cpp -lcairo -lvulkan -ldl -lm
+  glslangValidator -V --target-env vulkan1.1 --vn hand_spv -o hand_spv.h hand.comp
+  # shellcheck disable=SC2086,SC2046
+  ${CXX:-c++} $flags $(pkg-config --cflags cairo) -o pico-hands-view pico-hands-view.cpp -lcairo -lvulkan -ldl -lm
+  python3 -B -m unittest test_pico4_clocks
   # shellcheck disable=SC2086,SC2046
   ${CXX:-c++} $flags $(pkg-config --cflags libdrm) -o pico-vrgrab pico-vrgrab.cpp pico4_lens.o cJSON.o -lvulkan -ldrm -lm
   # SteamVR's own libopenvr_api.so is preloaded by the unit: it is not ours to ship.
@@ -115,7 +134,7 @@ build() {
 package() {
   local lib="$pkgdir/usr/lib/pico4-extras"
   install -Dm755 drm/libdrm.so.2.134.0 "$lib/libdrm.so.2"
-  install -Dm755 pico-night pico-recd pico-vrgrab pico-record pico-rec-pipe.py pico-shots.py pico-ui-calm.py pico-gazefeed pico-sofa -t "$lib"
+  install -Dm755 pico-night pico-recd pico-vrgrab pico-record pico-rec-pipe.py pico-shots.py pico-ui-calm.py pico-gazefeed pico-sofa pico-hands-view pico4-hands.sh pico4-clocks.py -t "$lib"
   install -Dm644 sofa-actions.json "$lib/sofa/actions.json"
   install -Dm644 sofa-pico_controller.json "$lib/sofa/pico_controller.json"
   install -Dm755 pico-vrgrab "$lib/pico-shotgrab" # pico-shots' own name: a recording is told by pico-vrgrab's
@@ -133,7 +152,7 @@ package() {
   install -Dm644 60-soft.conf -t "$pkgdir/usr/lib/systemd/user/pico4-samivolume.service.d"
   install -Dm644 52-pico4-extras.preset -t "$pkgdir/usr/lib/systemd/system-preset"
   install -Dm644 52-pico4-extras-user.preset "$pkgdir/usr/lib/systemd/user-preset/52-pico4-extras.preset"
-  install -Dm644 pico4-extras-libdrm.service pico4-extras-webui.service pico4-extras-vrlink.service pico4-extras-sound.service -t "$pkgdir/usr/lib/systemd/system"
-  install -Dm644 pico-night.service pico-recd.service pico-shots.service pico-gazefeed.service pico-sofa.service pico-ui-calm.service -t "$pkgdir/usr/lib/systemd/user"
+  install -Dm644 pico4-extras-libdrm.service pico4-extras-webui.service pico4-extras-vrlink.service pico4-extras-sound.service pico4-hands.service pico4-clocks.service pico4-vdecboost.service -t "$pkgdir/usr/lib/systemd/system"
+  install -Dm644 pico-night.service pico-recd.service pico-shots.service pico-gazefeed.service pico-sofa.service pico-ui-calm.service pico-hands-view.service -t "$pkgdir/usr/lib/systemd/user"
   install -Dm644 61-camera-rate.conf -t "$pkgdir/usr/share/pico4-extras"
 }

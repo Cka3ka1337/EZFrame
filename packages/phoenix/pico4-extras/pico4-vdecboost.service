@@ -1,0 +1,12 @@
+[Unit]
+Description=PICO 4: the video decoder's clock switch (EZFrame's kernel/vdecboost, built by the owner)
+After=sm8250-venus-probe.service
+RequiresMountsFor=/var
+ConditionPathExists=/var/lib/pico4-vdecboost/vdecboost.ko
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/insmod /var/lib/pico4-vdecboost/vdecboost.ko stage=1
+ExecStop=/usr/bin/rmmod vdecboost
+[Install]
+WantedBy=multi-user.target
