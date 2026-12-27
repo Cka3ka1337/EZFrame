@@ -1,0 +1,192 @@
+diff --git a/native/handtracking/quest_engine.cpp b/native/handtracking/quest_engine.cpp
+index 3e25a75..11e295a 100644
+--- a/native/handtracking/quest_engine.cpp
++++ b/native/handtracking/quest_engine.cpp
+@@ -1923,7 +1923,7 @@ bool QuestEngine::process_frame(const uint8_t* const imgs[4],
+         if (hand_state_[h].has_wrist_vel) {
+             speed_mps = qmath::norm(hand_state_[h].wrist_vel_world);
+             if (std::isfinite(speed_mps) && speed_mps > 0.05f) {
+-                const float dt_pred = std::clamp(dt, 0.0f, 0.050f) * 0.70f;
++                const float dt_pred = std::clamp(dt, 0.0f, 0.050f) * tune_.pred;
+                 pred_shift = hand_state_[h].wrist_vel_world * dt_pred;
+                 const float sh_n = qmath::norm(pred_shift);
+                 if (sh_n > 0.12f) {
+@@ -2016,8 +2016,12 @@ bool QuestEngine::process_frame(const uint8_t* const imgs[4],
+ 
+     const bool need_det_for_h0 = reproj_cands[0].empty();
+     const bool need_det_for_h1 = reproj_cands[1].empty();
++    bool det_fast = false;
++    for (int h = 0; h < 2 && tune_.det_speed >= 0.0f; ++h) {
++        det_fast |= hand_state_[h].tracked && (qmath::norm(hand_state_[h].wrist_vel_world) > tune_.det_speed || hand_state_[h].last_exist < 0.8f);
++    }
+     const bool need_det =
+-        force_det_next_frame_ ||
++        force_det_next_frame_ || det_fast ||
+         !any_reproj_ready ||
+         ((need_det_for_h0 || need_det_for_h1) && ((frame_counter_ % static_cast<uint64_t>(det_interval)) == 0)) ||
+         (hand_reproj_ready[0] && need_det_for_h0) ||
+@@ -2033,6 +2037,7 @@ bool QuestEngine::process_frame(const uint8_t* const imgs[4],
+     }
+ 
+     DetResult det_res{};
++    last_det_ok_ = false;
+     if (need_det) {
+         force_det_next_frame_ = false;
+         timing.ran_det = true;
+@@ -2052,6 +2057,8 @@ bool QuestEngine::process_frame(const uint8_t* const imgs[4],
+ 
+         det_decode(det_hta_outs_[0].data(), det_hta_outs_[1].data(), det_hta_outs_[2].data(),
+                    640, 480, det_res, det_flip180_mask);
++        last_det_ = det_res;
++        last_det_ok_ = true;
+ 
+         for (int h = 0; h < 2; ++h) {
+             for (int c = 0; c < 4; ++c) {
+@@ -2103,7 +2110,14 @@ bool QuestEngine::process_frame(const uint8_t* const imgs[4],
+         int chosen_cams[2] = {-1, -1};
+         int kept = 0;
+         // If hand is in brief low-ex grace and DET ran, prefer DET to re-center slipped fast-motion crop.
+-        const bool prefer_det_recenter = (hand_state_[h].ex_grace_frames > 0) && !det_cands[h].empty();
++        bool prefer_det_recenter = (hand_state_[h].ex_grace_frames > 0) && !det_cands[h].empty();
++        if (tune_.det_fix > 0.0f && !prefer_det_recenter) {
++            for (const auto& a : det_cands[h]) {
++                for (const auto& b : reproj_cands[h]) {
++                    prefer_det_recenter |= a.cam == b.cam && std::hypot(a.cx - b.cx, a.cy - b.cy) > tune_.det_fix * a.r;
++                }
++            }
++        }
+         if (prefer_det_recenter) {
+             kept = try_extract_crops(h, det_cands[h], chosen_cams);
+             if (kept > 0) {
+@@ -2374,15 +2388,31 @@ bool QuestEngine::process_frame(const uint8_t* const imgs[4],
+             const bool grace_ok = !normal_exist_ok &&
+                                   hand_state_[h].tracked &&
+                                   (hand_state_[h].tracked_frames >= 5) &&
+-                                  (hand_state_[h].ex_grace_frames < 2) &&
+-                                  (dpe_out.hand_existence[h] >= 0.06f) &&
+-                                  (dpe_out.local_confidence[h] >= 0.85f) &&
+-                                  (dpe_out.palm_confidence[h] >= 0.50f);
++                                  (hand_state_[h].ex_grace_frames < (hf ? 10 : 5)) && // SteamOS: an arm stretched aside is seen by one camera
++                                  (dpe_out.hand_existence[h] >= 0.01f) &&
++                                  (dpe_out.local_confidence[h] >= 0.35f) &&
++                                  (dpe_out.palm_confidence[h] >= 0.15f);
+             const bool is_valid = hand_has_crop[h] &&
+                                   finite_ok &&
+                                   (normal_exist_ok || grace_ok) &&
+                                   conf_ok;
++            auto& hs = hand_state_[h];
++            const float hs_speed = qmath::norm(hs.wrist_vel_world);
++            const bool unseen = blurred_ && tune_.blur_speed > 0.0f && hs_speed > tune_.blur_speed;
++            if ((!is_valid || unseen) && hs.tracked && hs.has_last_joints && hs.coasted < tune_.coast &&
++                (blurred_ || hs.coasted > 0 || !tune_.coast_blurred_only)) {
++                // Smeared or missed for a moment: on along its way, all it remembers kept.
++                ++hs.coasted;
++                force_det_next_frame_ = true;
++                hs.last_T = qmath::Mat4f::from_rt(hs.last_T.rot(), hs.last_T.trans() + hs.wrist_vel_world * dt);
++                dpe_out.wrist_T_world[h] = hs.last_T;
++                std::memcpy(dpe_out.joint_angles[h], hs.last_angles, sizeof(hs.last_angles));
++                continue;
++            }
++            hs.coasted = 0;
+             if (is_valid) {
++                hs.last_T = dpe_out.wrist_T_world[h];
++                std::memcpy(hs.last_angles, dpe_out.joint_angles[h], sizeof(hs.last_angles));
+                 if (normal_exist_ok) {
+                     hand_state_[h].ex_grace_frames = 0;
+                 } else {
+@@ -2564,7 +2594,9 @@ bool QuestEngine::process_frame(const uint8_t* const imgs[4],
+                     hand_state_[h].wrist_pos_filter.filter(W_filt.trans(), dt, wrist_conf_scale);
+                 const qmath::Quatf wq =
+                     hand_state_[h].wrist_rot_filter.filter(qmath::mat3_to_quat(W_filt.rot()), dt, wrist_conf_scale);
+-                W_filt = qmath::Mat4f::from_rt(qmath::quat_to_mat3(wq), wp);
++                const float w_raw = tune_.raw_from > 0.0f
++                    ? std::clamp(qmath::norm(hand_state_[h].wrist_vel_world) - tune_.raw_from, 0.0f, 1.0f) : 0.0f;
++                W_filt = qmath::Mat4f::from_rt(qmath::quat_to_mat3(wq), wp + (dpe_out.wrist_T_world[h].trans() - wp) * w_raw);
+                 for (int u = 0; u < 20; ++u) {
+                     const float finger_conf_scale =
+                         std::clamp(0.35f + 0.65f * dpe_out.finger_confidence[h][u / 4], 0.35f, 1.0f);
+@@ -2579,12 +2611,13 @@ bool QuestEngine::process_frame(const uint8_t* const imgs[4],
+             // Update smoothed world wrist velocity for fast-motion crop prediction.
+             const qmath::Vec3f cur_w = W_filt.trans();
+             if (hand_state_[h].has_last_joints && dt > 0.004f && dt < 0.15f) {
+-                qmath::Vec3f v_inst = (cur_w - hand_state_[h].last_wrist_world) * (1.0f / dt);
++                qmath::Vec3f v_inst = (tune_.vel_raw ? dpe_out.wrist_T_world[h].trans() - hand_state_[h].last_wrist_raw
++                                                     : cur_w - hand_state_[h].last_wrist_world) * (1.0f / dt);
+                 const float vn = qmath::norm(v_inst);
+                 if (std::isfinite(vn)) {
+-                    if (vn > 4.0f) v_inst = v_inst * (4.0f / vn);
++                    if (vn > tune_.vel_max) v_inst = v_inst * (tune_.vel_max / vn);
+                     hand_state_[h].wrist_vel_world = hand_state_[h].has_wrist_vel
+-                        ? (hand_state_[h].wrist_vel_world * 0.45f + v_inst * 0.55f)
++                        ? (hand_state_[h].wrist_vel_world * tune_.vel_keep + v_inst * (1.0f - tune_.vel_keep))
+                         : v_inst;
+                     hand_state_[h].has_wrist_vel = true;
+                 }
+@@ -2593,6 +2626,8 @@ bool QuestEngine::process_frame(const uint8_t* const imgs[4],
+                 hand_state_[h].has_wrist_vel = false;
+             }
+             hand_state_[h].last_wrist_world = cur_w;
++            hand_state_[h].last_wrist_raw = dpe_out.wrist_T_world[h].trans();
++            hand_state_[h].last_exist = dpe_out.hand_existence[h];
+             for (int j = 0; j < 26; ++j) {
+                 hand_state_[h].last_xr_pos_m[j] = fk.xr_pos_m[j];
+             }
+diff --git a/native/handtracking/quest_engine.h b/native/handtracking/quest_engine.h
+index 496fdfd..8c7573d 100644
+--- a/native/handtracking/quest_engine.h
++++ b/native/handtracking/quest_engine.h
+@@ -43,6 +43,20 @@ struct QuestEngineConfig {
+     bool        align_upright_crop = true; // Head-Down virtual pinhole & upright upper-cam DET for PICO 4 Pro
+ };
+ 
++// SteamOS: following a fast hand (the defaults are the engine's own behaviour).
++struct QuestTune {
++    float pred = 0.70f;      // share of a frame's motion the next crop is moved by
++    float vel_keep = 0.45f;  // smoothing of the wrist velocity
++    float vel_max = 4.0f;    // m/s
++    bool  vel_raw = false;   // velocity from the unfiltered wrist
++    float det_speed = -1.0f; // m/s: a faster (or doubtful) hand is searched for in every frame, <0 never
++    float det_fix = 0.0f;    // the crop goes to the detector's hand once it is this share of its radius off
++    int   coast = 0;         // frames a hand not found is carried on by its velocity instead of forgotten
++    bool  coast_blurred_only = true; // may begin only in a frame marked by set_blurred()
++    float blur_speed = 0.0f; // m/s: in blurred frames a faster hand is carried on without looking, 0 never
++    float raw_from = 0.0f;   // m/s: from here the wrist filter fades out over 1 m/s, 0 never
++};
++
+ struct DetResult {
+     float center[4][2][2] = {}; // [cam][hand][cx, cy] in 640x480 px
+     float radius[4][2] = {};    // [cam][hand] in px
+@@ -149,6 +163,10 @@ public:
+     void reset_temporal_state(bool reset_scale = false);
+     void request_reset(bool reset_scale = false);
+     void set_high_frequency(bool enabled);
++    void set_tune(const QuestTune& t) { tune_ = t; } // between frames only
++    void set_blurred(bool b) { blurred_ = b; } // the next frame has the long exposure
++    void set_crop_mode_raw(int m) { crop_mode_.store(m); }
++    const DetResult* last_detection() const { return last_det_ok_ ? &last_det_ : nullptr; }
+     void set_det_interval(int interval);
+     void set_debug_overrides(int crop_mode, bool disable_rnn, bool request_dump_crop);
+ 
+@@ -360,6 +378,11 @@ private:
+         // Constant-velocity crop prediction & high-confidence brief-dip grace
+         qmath::Vec3f last_wrist_world{0.0f, 0.0f, 0.0f};
+         qmath::Vec3f wrist_vel_world{0.0f, 0.0f, 0.0f};
++        qmath::Vec3f last_wrist_raw{0.0f, 0.0f, 0.0f};
++        float last_exist = 1.0f;
++        int coasted = 0;
++        qmath::Mat4f last_T = qmath::Mat4f::identity();
++        float last_angles[20] = {};
+         bool has_wrist_vel = false;
+         int  ex_grace_frames = 0;
+ 
+@@ -401,6 +424,10 @@ private:
+     bool hta_ready_ = false;
+     int  cache_dir_fd_ = -1;
+ #endif
++    QuestTune tune_;
++    DetResult last_det_;
++    bool last_det_ok_ = false;
++    bool blurred_ = false;
+     std::atomic<bool> high_freq_{true};
+     std::atomic<int>  det_interval_tracked_{3};
+     std::atomic<bool> reset_requested_{false};
