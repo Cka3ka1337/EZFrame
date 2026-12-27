@@ -1,0 +1,11 @@
+[Unit]
+Description=Hold Capture to record, REC mark in view
+After=steamvr.service
+PartOf=steamvr.service
+[Service]
+ExecStart=/usr/lib/pico4-extras/pico-recd /usr/lib/pico4-extras/actions.json
+KillMode=process
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=steamvr.service

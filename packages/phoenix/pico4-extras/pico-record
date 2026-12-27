@@ -1,0 +1,30 @@
+#!/bin/bash
+# pico-record: вкл/выкл запись ТОГО, ЧТО ВИДНО В ШЛЕМЕ (pico-vrgrab с выхода на панели, выпрямлено) + звук → ~/Videos/*.mkv
+# W H FPS HALF(полуугол по горизонтали, °) EYE BITRATE можно задать переменными
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/1000}; unset LD_PRELOAD LD_LIBRARY_PATH; P=$XDG_RUNTIME_DIR/pico-record.pid; D=$HOME/Videos; mkdir -p "$D"; LOG=$XDG_RUNTIME_DIR/pico-record.log
+say() { echo "$1" > "$XDG_RUNTIME_DIR/pico-record.msg.t"; mv "$XDG_RUNTIME_DIR/pico-record.msg.t" "$XDG_RUNTIME_DIR/pico-record.msg"; echo "$1"; }
+# один экземпляр за раз: старт и остановка не должны пересекаться (24.12: две записи писали в один файл)
+exec 9>"$XDG_RUNTIME_DIR/pico-record.lock"; flock -n 9 || { echo "уже выполняется"; exit 0; }
+alive() { [ -f "$P" ] && kill -0 "$(cat "$P")" 2>/dev/null; }
+if alive; then G=$(cat "$P"); pkill -INT -x pico-vrgrab; kill -INT "$G"; for i in $(seq 1 40); do kill -0 "$G" 2>/dev/null || break; sleep .25; done; rm -f "$P"; F=$(cat "$XDG_RUNTIME_DIR/pico-record.file" 2>/dev/null); say "Сохраняю…"
+ # mkv переживает сбой посреди записи, а смотреть и отправлять удобнее mp4: видео без перекодирования, звук в AAC
+ [ "$(ffprobe -v error -select_streams v -show_entries stream=codec_name -of csv=p=0 "$F" 2>/dev/null)" = hevc ] && TAG="-tag:v hvc1" || TAG=
+ if [ -s "$F" ] && nice -n 10 ffmpeg -v error -y -i "$F" -map 0:v:0 -map 0:a:0? -c:v copy $TAG -c:a aac -b:a 160k -movflags +faststart -f mp4 "$F.part" </dev/null 2>"$LOG.mp4" && [ "$(stat -c %s "$F.part")" -gt $(( $(stat -c %s "$F") * 8 / 10 )) ]; then mv "$F.part" "${F%.mkv}.mp4" && rm -f "$F"; say "Запись сохранена"; else rm -f "$F.part"; say "Сохранено в MKV"; fi; exit; fi
+[ "$(df --output=avail -m "$D" | tail -1)" -gt 3000 ] || { say "Мало места, запись не начата"; exit 1; }
+# ТОЛЬКО 1920x1080@30: 1440x1440 уронил прошивку venus и повесил весь шлем (24.12, 18:06). Другие размеры не пробовать.
+W=1920 H=1080 FPS=30; F=$D/$(date +%Y-%m-%d_%H-%M-%S).mkv; echo "$F" > "$XDG_RUNTIME_DIR/pico-record.file"; SINK=$(pactl get-default-sink 2>/dev/null).monitor
+# только звук шлема. Нет такого источника → тишина, но НЕ микрофон (pulsesrc молча взял бы вход по умолчанию)
+if [ "$SINK" != .monitor ] && pactl list short sources | awk '{print $2}' | grep -qxF "$SINK"; then AUDIO="pulsesrc device=$SINK"; else AUDIO="audiotestsrc is-live=true wave=silence"; fi
+# вид: по умолчанию весь круг линзы (за ним размытое продолжение), ~/.config/pico4-rec-view = crop: только середина, круга не видно (96°x64° вместо 104°)
+[ "$(cat "$HOME/.config/pico4-rec-view" 2>/dev/null)" = crop ] && HALF=${HALF:-47}
+Q=$XDG_RUNTIME_DIR/pico-record.fifo; rm -f "$Q"; mkfifo "$Q"
+/usr/lib/pico4-extras/pico-vrgrab $W $H $FPS ${HALF:-65.5} ${EYE:-0} > "$Q" 2> "$LOG.grab" 9>&- &
+# HEVC. Размер держит нижний предел QP (25.12: битрейт venus не соблюдает, просили 20, писал 77 Мбит/с): 20 ≈ 13, 23 ≈ 6, 26 ≈ 2,4 Мбит/с. Опорные кадры просит pico-rec-pipe.py. ~/.config/pico4-rec-codec = h264: старый кодек
+K=${QP:-23}; if [ "$(cat "$HOME/.config/pico4-rec-codec" 2>/dev/null)" = h264 ]; then ENC=(v4l2h264enc name=enc extra-controls="controls,video_bitrate=12000000,video_peak_bitrate=20000000,h264_minimum_qp_value=$K,h264_i_frame_minimum_qp_value=$K,h264_p_frame_minimum_qp_value=$K" ! 'video/x-h264,level=(string)5' ! h264parse)
+else ENC=(v4l2h265enc name=enc extra-controls="controls,video_bitrate=12000000,video_peak_bitrate=20000000,video_gop_size=600,hevc_minimum_qp_value=$K,hevc_i_frame_minimum_qp_value=$K,hevc_p_frame_minimum_qp_value=$K" ! 'video/x-h265,level=(string)5' ! h265parse config-interval=-1); fi
+python3 /usr/lib/pico4-extras/pico-rec-pipe.py matroskamux name=m ! filesink location="$F" \
+ filesrc location="$Q" ! rawvideoparse format=nv12 width=$W height=$H framerate=$FPS/1 ! queue max-size-buffers=6 ! "${ENC[@]}" ! queue ! m. \
+ $AUDIO ! queue ! audioconvert ! audioresample ! opusenc bitrate=160000 ! queue ! m. > "$LOG" 2>&1 9>&- &
+echo $! > "$P"; sleep 2.5
+if ! alive || ! pgrep -x pico-vrgrab >/dev/null || [ "$(stat -c %s "$F" 2>/dev/null || echo 0)" -lt 2000 ]; then alive && kill -INT "$(cat "$P")"; pkill -INT -x pico-vrgrab; rm -f "$P" "$F"; say "Запись не началась"; tail -3 "$LOG" "$LOG.grab"; exit 1; fi
+echo "запись идёт: $F"

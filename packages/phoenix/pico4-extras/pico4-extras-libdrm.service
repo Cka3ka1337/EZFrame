@@ -1,0 +1,10 @@
+[Unit]
+Description=PICO 4: libdrm with scanout scaling for SteamVR's compositor
+Before=pico4-session.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/mount --bind /usr/lib/pico4-extras/libdrm.so.2 /usr/lib/libdrm.so.2.134.0
+ExecStop=/bin/umount /usr/lib/libdrm.so.2.134.0
+[Install]
+WantedBy=multi-user.target

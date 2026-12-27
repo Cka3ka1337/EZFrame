@@ -1,0 +1,13 @@
+[Unit]
+Description=Steam's menu without the breathing background picture (a core and a third of the GPU)
+After=steamvr.service
+PartOf=steamvr.service
+
+[Service]
+ExecStart=/usr/bin/python3 -u /usr/lib/pico4-extras/pico-ui-calm.py
+Restart=on-failure
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=steamvr.service

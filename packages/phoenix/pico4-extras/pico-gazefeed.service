@@ -1,0 +1,7 @@
+[Unit]
+Description=A gaze for Steam Link foveated streaming (tied to one SteamVR build; ends by itself on another)
+After=steamvr.service
+PartOf=steamvr.service
+[Service]
+Environment=LD_PRELOAD=/opt/steamvr/tools/hellovr_vulkan_linux/libopenvr_api.so
+ExecStart=/usr/lib/pico4-extras/pico-gazefeed

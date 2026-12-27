@@ -1,0 +1,6 @@
+# The night view stays off until its switch turns it on.
+disable pico-night.service
+enable pico-recd.service
+enable pico-shots.service
+enable pico-sofa.service
+enable pico-ui-calm.service

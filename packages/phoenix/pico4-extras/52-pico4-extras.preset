@@ -1,0 +1,4 @@
+enable pico4-extras-libdrm.service
+enable pico4-extras-webui.service
+enable pico4-extras-vrlink.service
+enable pico4-extras-sound.service

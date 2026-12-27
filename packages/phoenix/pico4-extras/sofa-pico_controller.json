@@ -1,0 +1,47 @@
+{
+ "action_manifest_version": 0,
+ "app_key": "dualboot.sofa",
+ "category": "steamvr_input",
+ "controller_type": "pico_controller",
+ "name": "Sofa",
+ "description": "Mark the sofa",
+ "options": {},
+ "simulated_actions": [],
+ "alias_info": {},
+ "bindings": {
+  "/actions/sofa": {
+   "haptics": [
+    {
+     "output": "/actions/sofa/out/buzz",
+     "path": "/user/hand/right/output/haptic"
+    }
+   ],
+   "poses": [
+    {
+     "output": "/actions/sofa/in/tip",
+     "path": "/user/hand/right/pose/tip"
+    }
+   ],
+   "sources": [
+    {
+     "path": "/user/hand/right/input/grip",
+     "mode": "button",
+     "inputs": {
+      "click": {
+       "output": "/actions/sofa/in/grip"
+      }
+     }
+    },
+    {
+     "path": "/user/hand/right/input/b",
+     "mode": "button",
+     "inputs": {
+      "click": {
+       "output": "/actions/sofa/in/cancel"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

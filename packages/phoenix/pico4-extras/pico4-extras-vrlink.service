@@ -1,0 +1,12 @@
+[Unit]
+Description=PICO 4: Steam Link leaves the PC dashboard alone and buffers its sound longer
+Before=pico4-session.service
+RequiresMountsFor=/var /opt
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StateDirectory=pico4-extras
+ExecStart=/usr/lib/pico4-extras/vrlink/mount.sh on
+ExecStop=/usr/lib/pico4-extras/vrlink/mount.sh off
+[Install]
+WantedBy=multi-user.target

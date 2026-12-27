@@ -1,0 +1,138 @@
+# What the fork adds around the headset's driver: SteamVR's picture drawn smaller and enlarged by the display
+# controller (a libdrm the compositor sees), the room at night through the tracking cameras, recordings and
+# screenshots of what the lenses show, and a gaze for Steam Link's foveated streaming.
+pkgname=pico4-extras
+pkgver=2026.12.25
+pkgrel=2
+pkgdesc="PICO 4: scanout scaling, night view, recordings, furniture, gaze for foveated streaming"
+arch=(aarch64)
+url="https://gitlab.freedesktop.org/mesa/drm"
+license=(MIT BSL-1.0 BSD-3-Clause)
+depends=(pico4-monado pico4-audio cairo vulkan-icd-loader libdrm libcap python python-gobject gst-plugins-base-libs gst-plugins-bad-libs gst-plugins-good ffmpeg jq)
+makedepends=(git meson ninja vulkan-headers glslang cairo pango fontconfig librsvg python)
+install=pico4-extras.install
+_drm=e984d448b8b17aab853369e6c203e53719f46de1 # libdrm-2.4.134, the image's
+source=("libdrm::git+https://gitlab.freedesktop.org/mesa/drm.git#commit=$_drm"
+        libdrm-pico4-scanout.patch openvr.h openvr_new.h
+        pico-night.cpp pico-night-view.h pico-night-depth.h pico4_night.h pico4_roomview.h test_pico_night.cpp pico-recd.cpp pico-vrgrab.cpp vrgrab.comp pico-record pico-rec-pipe.py pico-shots.py
+        pico-ui-calm.py pico-ui-calm.service
+        pico-gazefeed.cpp actions.json pico_controller.json
+        pico-sofa.cpp pico-floor.h hull.h sofa-actions.json sofa-pico_controller.json
+        pico4_overlay.hpp pico4_tcam.h pico4_tcam.c pico4_slam_feed.h pico4_lens.h pico4_lens.c pico4_lens_panel.h
+        cJSON.c cJSON.h
+        pico4-extras-libdrm.service pico-night.service pico-recd.service pico-shots.service pico-gazefeed.service pico-sofa.service
+        webui-patch.py webui-mount.sh vrlink-patch.py vrlink-mount.sh sound-wait.sh samivolume-soft.py sound-back.py pico4-extras-sound.service
+        pico4-extras-webui.service pico4-extras-vrlink.service 60-wait-calibration.conf 60-soft.conf
+        52-pico4-extras.preset 52-pico4-extras-user.preset
+        61-camera-rate.conf)
+sha256sums=('SKIP'
+            'ad556efdd8c699d9e1e90dab8d9f1b9ca6883f63bd4561b0d3935e05128edb7d'
+            'fb687a49ffc070485dcc883c1f66afb4bdce06763eb6bfedef57f46a9d426448'
+            '1e6ed57199896cc1f7c5484e50fa18955e97be15be690beb28d998c877ead7fd'
+            '3360a45606c07eff5b7a0a388e15defbba0e01ea15e95af35e426ef49f9e7530'
+            '0070b1f00e7982e3b478de99d8cfc31fa685744c2513018772483f5bac48829c'
+            '301063b90b0a596def2b626687286dae407550667d3721a67a8ab4da948b1d53'
+            '41e4dd234b063f75418180d5310d2aaec4adcf957fa8d7fae9e64f4dac6caa0d'
+            '5abdd4df4d4f85cbd1b45b25f69fd3bdfca2644ee3d0efefda3b6ccb280843f8'
+            '760d2d94fcfa5a5155e30e2ac4908cf7cc06f4264806c82cbc39bde0040e153a'
+            'b0ee5945c6515c510cd310ddb70c0a4aeea8e68fdacab042d50944498c87999a'
+            '4424aa93ebb06acf62071bf69dec98b1a4f3d9a1ca0b08aa34a54565dc6fe6db'
+            '0fa59aba06f4961f2a6a77896a0257b07e2b8b2c17062f91d78c0de51dd31f60'
+            'e4b8a65ae18239e29bb414b095110950105a79138cd39e351912fd1d5656adfd'
+            'ee8d8bbda705212d24c9405bf99a541cf1a5326f796b2e5d8b2b8b47410fdb68'
+            '6e6f4ac45664f2259ad3eb845225e1a86b03e2df9262dd483db64c8086474a80'
+            'b9c7635bc2d0fa6ec0c859ebc0b027b923be6a192bdeb28e23ed14920e27cd48'
+            'cb69fae47633e23c178ca8a73d0ce00e3dbb320f1d4a22ecc6a1ff48c398e66f'
+            '45044de1b2724305bc7c93b836a59baaa81556a82e961d2b9a5f7e63e0d332ee'
+            '89d723badbbe5f2edc36ead1e3e43a156d56080e58b57e69eb0d372dc73c7bd3'
+            '86d86c766e57e784d7f9b7a5eacfacf6997c807103a9f4778fcb8a06562a5892'
+            '5862c0fa57c85773e2270b68db2fde1c8fa8b8b2a9efef18e4f5a23af317aebe'
+            'da9e3d381ff3054f291dd869af55386fece587bba2a8bf52ad9ed417ff2b959b'
+            '88a33c2190859b7dff26a131a440b735e57e4ccb2e32ddf27840b124d79c7f31'
+            '66240580da0f3c0fba0d562acb989815a77a2ed9c4e4631b8f0aae40a4f61289'
+            '5ed9cac2e302262174bea69943cb120643603ec27898737113d59899a79a32c1'
+            '2b4bdc240b8c85db64db06dd7e56803c9902c15a09d311b60e1e96b9e13946ec'
+            '46147c0c7d2013e76e4168479651813f462a9ee89e0ba3606427576b24099443'
+            '723538607265c89266e50d5a301aabfcdf80b695088f0b73256364638bb83330'
+            '0581054d50518a5c507452985b395a336e68ffc092bc2f923e2a8d10f4911dbe'
+            'fc1a538bddc3948ae9f618952e8490e88bcf54cc4f0bf79f3a6fe24e0e279695'
+            '7062d553e61a22a8a1c257010747395a24fa100b5f6f7f6250981aa5bc8ffb78'
+            '07e474ecbbb1e3a629735c123fe83cb1c9ca7c4dedf34392e1f99e06bdbf37c2'
+            '75c51de8fa40ac9d7a99319c6330719bd692eb81c0a869265f3d4c682533f9b9'
+            '0578cc29132912edbc88f83207a8fc76e5db3db0605497e909a9384ef3cc474b'
+            'c709a9d5e34bb2312a3ec1763835b0cb3e4144cac14d5ba90627c64e6c1ceb84'
+            'e58fd626395385b9d81115569e23dae86c383f1d58802602ae55f54772409edd'
+            '4f0c4e47722f5ab47b76c66ff77b810f13e645e06555589445bcb5b13c346444'
+            '23a63d9246dc9f69b2b85ac1e250daadc3abb7545a3079d472ca2d75817a8013'
+            'f6d1a2b3a2c37ddd868c0b517e4d2252eed3a5f216578e26872ed6b1ee1db1b5'
+            '5a43e758b581046f6e43e55f52d67fba51b2d13959e5d5ccbc47369556c4eb51'
+            'b8ef525b1003cad7168020d48cd7a8a0ee83dc9d185625cc54b91c840eaaeae8'
+            'ce396acfa92a7e03aaf53d7d8800065ed6ea83a6e1d20d34315980802b827972'
+            '35c6c4f36f5624e54fe28a76c48ae27da4fa1dd360421680f934413b7932ab97'
+            'f5c9792b0f0e6bf072152deb9cf7b6b68938e0b6071646b25be3ee44ee1d5da9'
+            '9f71ec166f2bc662d630b625d93667c4f6557577432c3fe9907f11ad6bb1e198'
+            '502f94d7a6936e5b5d42634f1a366b96520cc394336dcf0ed64358f6e18dad40'
+            '752f5908b3309b64174573e8f2dc93f5a3b679c9b02836fbc8352ae82a97cbba'
+            '83b565faaf4fbb0598e95e6a64e8cb6b1167941357e764977b6aadf801ff4240'
+            '1ddcc434be9b70331fcc353a6a6abf2d9e4d2a6f31b77c9c665e32a76cea2f46'
+            '9a3bfdc49c7d443ff39c777f6c72c2ebac40bd346a41d203eeb7ea100404187d'
+            '2e0ecbd482097cf44b8979cfb1f761f6279a11be6c3ce086d000c20b1ca489c5'
+            '571dca9facdec1576f8db52e268300c18566260df0aec4180d1a111c921e3c6d'
+            '73eb73b52df2c00665fc064d6f02b1804edf5b26ad6b173fd129dc6f5d1cd18a'
+            '4a66c2e15d7b958137152ae6990f4450215202ab11003f0eb7e7a1b6857e0d8c'
+            '06b916a9ee49ec493fd783bdf74050850edb81706849bbf4930e9b729429cc94')
+
+prepare() {
+  patch -d libdrm -p1 < libdrm-pico4-scanout.patch
+}
+
+build() {
+  [[ -f drm/build.ninja ]] || meson setup drm libdrm --prefix=/usr --buildtype=release -Dtests=false -Dman-pages=disabled \
+    -Dintel=disabled -Dradeon=disabled -Damdgpu=disabled -Dnouveau=disabled -Dvmwgfx=disabled -Dvalgrind=disabled -Dcairo-tests=disabled
+  ninja -C drm libdrm.so.2.134.0
+
+  glslangValidator -V --target-env vulkan1.2 --vn vrgrab_spv -o vrgrab_spv.h vrgrab.comp
+  local flags="-O3 -mcpu=cortex-a77 -std=c++17 -Wall -Wno-unused -Wno-missing-field-initializers -Wno-missing-braces -I."
+  mkdir -p cjson && cp cJSON.h cjson/
+  ${CC:-cc} -O2 -w -I. -c pico4_tcam.c pico4_lens.c cJSON.c
+  # shellcheck disable=SC2086,SC2046
+  ${CXX:-c++} $flags -o pico-night pico-night.cpp pico4_tcam.o -lm -lpthread
+  # The night picture lies where the RGB camera would see it: a made-up room through made-up cameras.
+  ${CXX:-c++} $flags -o test_pico_night test_pico_night.cpp pico4_tcam.o -lm -lpthread
+  ./test_pico_night
+  # shellcheck disable=SC2086,SC2046
+  ${CXX:-c++} $flags $(pkg-config --cflags cairo) -o pico-recd pico-recd.cpp -lcairo -lvulkan -ldl -lm
+  # shellcheck disable=SC2086,SC2046
+  ${CXX:-c++} $flags $(pkg-config --cflags cairo) -o pico-sofa pico-sofa.cpp -lcairo -lvulkan -ldl -lm
+  # shellcheck disable=SC2086,SC2046
+  ${CXX:-c++} $flags $(pkg-config --cflags libdrm) -o pico-vrgrab pico-vrgrab.cpp pico4_lens.o cJSON.o -lvulkan -ldrm -lm
+  # SteamVR's own libopenvr_api.so is preloaded by the unit: it is not ours to ship.
+  # shellcheck disable=SC2086
+  ${CXX:-c++} $flags -o pico-gazefeed pico-gazefeed.cpp -Wl,--unresolved-symbols=ignore-all -lm
+}
+
+package() {
+  local lib="$pkgdir/usr/lib/pico4-extras"
+  install -Dm755 drm/libdrm.so.2.134.0 "$lib/libdrm.so.2"
+  install -Dm755 pico-night pico-recd pico-vrgrab pico-record pico-rec-pipe.py pico-shots.py pico-ui-calm.py pico-gazefeed pico-sofa -t "$lib"
+  install -Dm644 sofa-actions.json "$lib/sofa/actions.json"
+  install -Dm644 sofa-pico_controller.json "$lib/sofa/pico_controller.json"
+  install -Dm755 pico-vrgrab "$lib/pico-shotgrab" # pico-shots' own name: a recording is told by pico-vrgrab's
+  install -Dm644 actions.json pico_controller.json -t "$lib"
+  # Patchers only: Valve's files stay as they are and are patched on the headset, into a bind mount.
+  local d
+  for d in webui vrlink; do
+    install -Dm644 $d-patch.py "$lib/$d/patch.py"
+    install -Dm755 $d-mount.sh "$lib/$d/mount.sh"
+  done
+  install -Dm755 sound-wait.sh "$lib/sound/wait.sh"
+  install -Dm755 sound-back.py "$lib/sound/back.py"
+  install -Dm644 samivolume-soft.py -t "$lib/sound"
+  install -Dm644 60-wait-calibration.conf -t "$pkgdir/usr/lib/systemd/user/wireplumber.service.d"
+  install -Dm644 60-soft.conf -t "$pkgdir/usr/lib/systemd/user/pico4-samivolume.service.d"
+  install -Dm644 52-pico4-extras.preset -t "$pkgdir/usr/lib/systemd/system-preset"
+  install -Dm644 52-pico4-extras-user.preset "$pkgdir/usr/lib/systemd/user-preset/52-pico4-extras.preset"
+  install -Dm644 pico4-extras-libdrm.service pico4-extras-webui.service pico4-extras-vrlink.service pico4-extras-sound.service -t "$pkgdir/usr/lib/systemd/system"
+  install -Dm644 pico-night.service pico-recd.service pico-shots.service pico-gazefeed.service pico-sofa.service pico-ui-calm.service -t "$pkgdir/usr/lib/systemd/user"
+  install -Dm644 61-camera-rate.conf -t "$pkgdir/usr/share/pico4-extras"
+}

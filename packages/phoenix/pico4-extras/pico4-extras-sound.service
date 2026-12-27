@@ -1,0 +1,7 @@
+[Unit]
+Description=PICO 4: the stream's sound back if the sound service died in sleep
+After=suspend.target
+[Service]
+ExecStart=/usr/lib/pico4-extras/sound/back.py --wake
+[Install]
+WantedBy=suspend.target

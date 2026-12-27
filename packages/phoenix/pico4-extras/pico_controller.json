@@ -1,0 +1,32 @@
+{
+ "action_manifest_version": 0,
+ "app_key": "dualboot.rec",
+ "category": "steamvr_input",
+ "controller_type": "pico_controller",
+ "name": "Recording",
+ "description": "Hold Capture",
+ "options": {},
+ "simulated_actions": [],
+ "alias_info": {},
+ "bindings": {
+  "/actions/rec": {
+   "haptics": [
+    {
+     "output": "/actions/rec/out/buzz",
+     "path": "/user/hand/right/output/haptic"
+    }
+   ],
+   "sources": [
+    {
+     "path": "/user/hand/right/input/menu",
+     "mode": "button",
+     "inputs": {
+      "click": {
+       "output": "/actions/rec/in/record"
+      }
+     }
+    }
+   ]
+  }
+ }
+}

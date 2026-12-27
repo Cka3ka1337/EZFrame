@@ -1,0 +1,32 @@
+{
+ "default_bindings": [
+  {
+   "controller_type": "pico_controller",
+   "binding_url": "pico_controller.json"
+  }
+ ],
+ "actions": [
+  {
+   "name": "/actions/sofa/in/grip",
+   "type": "boolean"
+  },
+  {
+   "name": "/actions/sofa/in/cancel",
+   "type": "boolean"
+  },
+  {
+   "name": "/actions/sofa/in/tip",
+   "type": "pose"
+  },
+  {
+   "name": "/actions/sofa/out/buzz",
+   "type": "vibration"
+  }
+ ],
+ "action_sets": [
+  {
+   "name": "/actions/sofa",
+   "usage": "leftright"
+  }
+ ]
+}

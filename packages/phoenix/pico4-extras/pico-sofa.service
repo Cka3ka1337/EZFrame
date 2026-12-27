@@ -1,0 +1,10 @@
+[Unit]
+Description=The sofa, marked over any VR picture
+After=steamvr.service
+PartOf=steamvr.service
+[Service]
+ExecStart=/usr/lib/pico4-extras/pico-sofa /usr/lib/pico4-extras/sofa/actions.json
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=steamvr.service

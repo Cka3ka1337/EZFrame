@@ -1,0 +1,176 @@
+diff --git a/xf86drmMode.c b/xf86drmMode.c
+index a4873a0..4020e0d 100644
+--- a/xf86drmMode.c
++++ b/xf86drmMode.c
+@@ -33,6 +33,9 @@
+  *
+  */
+ 
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
+ #include <assert.h>
+ #include <limits.h>
+ #include <stdint.h>
+@@ -56,6 +59,8 @@
+ #include <dirent.h>
+ #include <unistd.h>
+ #include <errno.h>
++#include <sys/stat.h>
++#include <time.h>
+ 
+ #define memclear(s) memset(&s, 0, sizeof(s))
+ 
+@@ -1513,8 +1518,152 @@ static int sort_req_list(const void *misc, const void *other)
+ 		return first->cursor - second->cursor;
+ }
+ 
++/*
++ * PICO 4: scanout scaling for SteamVR's compositor. With the headset's driver asking for it
++ * ($XDG_RUNTIME_DIR/pico4-scanout-active: an eye's side in the frame and on the panel), the compositor
++ * draws both eyes smaller, meeting in the middle of its frame's top; its plane then shows that part over
++ * the whole panel, enlarged by the display controller. Every other process and commit passes unchanged.
++ */
++static struct {
++	int state; /* 0: not read yet, 1: on, -1: off */
++	uint32_t eye, full, src_x, src_w, src_h;
++	struct timespec changed;
++	ino_t file;
++} pico4_scale;
++
++static void pico4_scale_read(int fd, uint32_t plane)
++{
++	const char *dir = getenv("XDG_RUNTIME_DIR");
++	char path[256];
++	drmModeObjectPropertiesPtr props;
++	FILE *f;
++
++	pico4_scale.state = -1;
++	snprintf(path, sizeof(path), "%s/pico4-scanout-active", dir ? dir : "/run/user/1000");
++	f = fopen(path, "re");
++	if (!f)
++		return;
++	if (fscanf(f, "%u %u", &pico4_scale.eye, &pico4_scale.full) != 2)
++		pico4_scale.eye = 0;
++	fclose(f);
++	if (pico4_scale.eye == 0 || pico4_scale.eye > pico4_scale.full)
++		return;
++	props = drmModeObjectGetProperties(fd, plane, DRM_MODE_OBJECT_PLANE);
++	for (uint32_t i = 0; props && i < props->count_props; i++) {
++		drmModePropertyPtr prop = drmModeGetProperty(fd, props->props[i]);
++		if (prop && !strcmp(prop->name, "SRC_X"))
++			pico4_scale.src_x = prop->prop_id;
++		if (prop && !strcmp(prop->name, "SRC_W"))
++			pico4_scale.src_w = prop->prop_id;
++		if (prop && !strcmp(prop->name, "SRC_H"))
++			pico4_scale.src_h = prop->prop_id;
++		drmModeFreeProperty(prop);
++	}
++	drmModeFreeObjectProperties(props);
++	if (pico4_scale.src_x && pico4_scale.src_w && pico4_scale.src_h)
++		pico4_scale.state = 1;
++	fprintf(stderr, "pico4-scanout: eye %u of %u, %s\n", pico4_scale.eye, pico4_scale.full,
++		pico4_scale.state == 1 ? "on" : "no plane properties");
++}
++
++/* The driver changes the size while the compositor runs (another one when streaming): look at the file for every frame. */
++static void pico4_scale_follow(void)
++{
++	const char *dir = getenv("XDG_RUNTIME_DIR");
++	char path[256];
++	struct stat st;
++	uint32_t eye, full;
++	FILE *f;
++
++	snprintf(path, sizeof(path), "%s/pico4-scanout-active", dir ? dir : "/run/user/1000");
++	if (stat(path, &st) || (st.st_ino == pico4_scale.file && st.st_mtim.tv_sec == pico4_scale.changed.tv_sec &&
++				st.st_mtim.tv_nsec == pico4_scale.changed.tv_nsec))
++		return;
++	f = fopen(path, "re");
++	if (!f)
++		return;
++	if (fscanf(f, "%u %u", &eye, &full) == 2 && eye && eye <= full && full == pico4_scale.full) {
++		pico4_scale.eye = eye;
++		pico4_scale.file = st.st_ino;
++		pico4_scale.changed = st.st_mtim;
++	}
++	fclose(f);
++}
++
++/* The plane that shows the whole frame: its source becomes the drawn corner. Returns whether it changed one. */
++static int pico4_scale_apply(int fd, drmModeAtomicReqPtr req, int on)
++{
++	const uint64_t eye = (uint64_t)pico4_scale.eye << 16, full = (uint64_t)pico4_scale.full << 16;
++	uint32_t plane = 0;
++	int changed = 0;
++
++	if (eye == full)
++		return 0;
++
++	for (uint32_t i = 0; i < req->cursor; i++) {
++		drmModeAtomicReqItemPtr it = &req->items[i];
++		if (it->property_id == pico4_scale.src_w && it->value == 2 * (on ? full : eye)) {
++			it->value = 2 * (on ? eye : full);
++			plane = it->object_id;
++			changed = 1;
++		} else if (it->property_id == pico4_scale.src_h && it->value == (on ? full : eye)) {
++			it->value = on ? eye : full;
++			changed = 1;
++		}
++	}
++	/* Both eyes' parts meet in the frame's middle. */
++	for (uint32_t i = 0; plane && i < req->cursor; i++) {
++		if (req->items[i].object_id == plane && req->items[i].property_id == pico4_scale.src_x) {
++			req->items[i].value = on ? full - eye : 0;
++			plane = 0;
++		}
++	}
++	if (plane)
++		drmModeAtomicAddProperty(req, plane, pico4_scale.src_x, on ? full - eye : 0);
++	return changed;
++}
++
++static int atomic_commit(int fd, const drmModeAtomicReqPtr req, uint32_t flags, void *user_data);
++
+ drm_public int drmModeAtomicCommit(int fd, const drmModeAtomicReqPtr req,
+                                    uint32_t flags, void *user_data)
++{
++	int ret, changed;
++
++	if (!req || pico4_scale.state < 0)
++		return atomic_commit(fd, req, flags, user_data);
++	if (pico4_scale.state == 0) {
++		drmModePlaneResPtr planes;
++		if (strcmp(program_invocation_short_name, "vrcompositor")) {
++			pico4_scale.state = -1;
++			return atomic_commit(fd, req, flags, user_data);
++		}
++		planes = drmModeGetPlaneResources(fd);
++		if (planes && planes->count_planes)
++			pico4_scale_read(fd, planes->planes[0]); /* a property's id is the same for every plane */
++		drmModeFreePlaneResources(planes);
++		if (pico4_scale.state != 1)
++			return atomic_commit(fd, req, flags, user_data);
++	}
++	pico4_scale_follow();
++	changed = pico4_scale_apply(fd, req, 1);
++	ret = atomic_commit(fd, req, flags, user_data);
++	if (ret && changed) {
++		int err = errno;
++		static unsigned failures;
++		if (err != EBUSY && failures++ < 5)
++			fprintf(stderr, "pico4-scanout: commit (flags 0x%x) failed: %s\n", flags, strerror(err));
++		if (err == EINVAL || err == ERANGE || err == E2BIG || err == ENOSPC) {
++			/* The picture small in the corner rather than none. */
++			pico4_scale_apply(fd, req, 0);
++			return atomic_commit(fd, req, flags, user_data);
++		}
++		errno = err;
++	}
++	return ret;
++}
++
++static int atomic_commit(int fd, const drmModeAtomicReqPtr req, uint32_t flags, void *user_data)
+ {
+ 	drmModeAtomicReqPtr sorted;
+ 	struct drm_mode_atomic atomic;

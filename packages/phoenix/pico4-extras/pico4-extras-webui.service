@@ -1,0 +1,11 @@
+[Unit]
+Description=PICO 4: the furniture step in SteamVR's room setup window
+Before=pico4-session.service
+RequiresMountsFor=/var /opt
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/pico4-extras/webui/mount.sh on
+ExecStop=/usr/lib/pico4-extras/webui/mount.sh off
+[Install]
+WantedBy=multi-user.target

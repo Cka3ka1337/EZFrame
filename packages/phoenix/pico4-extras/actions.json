@@ -1,0 +1,31 @@
+{
+ "default_bindings": [
+  {
+   "controller_type": "pico_controller",
+   "binding_url": "pico_controller.json"
+  }
+ ],
+ "actions": [
+  {
+   "name": "/actions/rec/in/record",
+   "type": "boolean"
+  },
+  {
+   "name": "/actions/rec/out/buzz",
+   "type": "vibration"
+  }
+ ],
+ "action_sets": [
+  {
+   "name": "/actions/rec",
+   "usage": "leftright"
+  }
+ ],
+ "localization": [
+  {
+   "language_tag": "en_US",
+   "/actions/rec": "Recording",
+   "/actions/rec/in/record": "Hold to record"
+  }
+ ]
+}
