@@ -18,6 +18,7 @@
 #include "pico4_ctrack_types.hpp"
 
 #include <array>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -121,7 +122,14 @@ private:
 	static constexpr int kBins = 200;
 	std::vector<IdRecord> records_;
 	std::vector<double> edges_x_, edges_y_;
-	std::vector<std::vector<int>> grid_; //!< kBins * kBins cells of record indices, by the first point
+	/*!
+	 * The kBins * kBins cells by the first point: where each begins in order_, which holds the records' indices cell
+	 * after cell, so that a column's neighbouring cells are one piece. near_ has the first and the second points'
+	 * coordinates in that order (x, y, x, y), in single precision, to pass over most records many at a time.
+	 */
+	std::vector<uint32_t> cells_;
+	std::vector<int> order_;
+	std::array<std::vector<float>, 4> near_;
 	void
 	build_grid();
 	int

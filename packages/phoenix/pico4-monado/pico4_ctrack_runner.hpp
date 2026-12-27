@@ -114,6 +114,7 @@ private:
 	bool pending_ = false;
 	int64_t pending_t_ = 0;
 	std::array<std::vector<uint8_t>, kCameras> next_images_, solve_images_;
+	std::array<std::vector<uint8_t>, kCameras> filling_images_; //!< push_frames' own, outside the lock.
 	OutputPose out_[2];
 	Stats stats_;
 	std::thread thread_;

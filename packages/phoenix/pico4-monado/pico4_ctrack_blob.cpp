@@ -217,6 +217,122 @@ squared(double v)
  *
  */
 
+namespace {
+
+//! OpenCV's 8-bit box filter: it sums in 16 bits and divides in 16.16 fixed point.
+struct BoxScale
+{
+	int scale, bias;
+
+	explicit BoxScale(int block)
+	{
+		const int divisor = block * block;
+		const double exact = 65536.0 / divisor;
+		scale = (int)std::floor(exact);
+		bias = divisor / 2;
+		if (exact - scale < 0.5) {
+			bias++;
+		} else {
+			scale++;
+		}
+	}
+
+	uint8_t
+	mean(uint32_t sum) const
+	{
+		return (uint8_t)(((int)sum + bias) * scale >> 16);
+	}
+};
+
+constexpr int kSpan = 32; //!< Pixels looked at together: loops of this length become vector code.
+
+//! Whether one of kSpan pixels lies above @p level.
+inline bool
+any_above(const uint8_t *p, uint8_t level)
+{
+	uint8_t any = 0;
+	for (int i = 0; i < kSpan; i++) {
+		any |= (uint8_t)(p[i] > level);
+	}
+	return any != 0;
+}
+
+/*!
+ * The adaptive threshold: 1 in @p out where a pixel lies more than kAdaptiveOffset above box_mean's value there; the
+ * rest of @p out is 0 already. A mean is at least 0, so only a pixel above the offset can be one, and the LED
+ * exposures are black but for few: the sums are taken in the rows that have such pixels, from the first to the last.
+ */
+void
+above_mean(const ImageView &src, int block, int8_t *out, int out_stride)
+{
+	const int w = src.width, h = src.height, r = block / 2;
+	const uint8_t level = (uint8_t)kAdaptiveOffset;
+	const BoxScale q(block);
+	auto line = [&](int y) { return src.data + (size_t)clampi(y, 0, h - 1) * (size_t)src.stride; };
+	// The sums of block pixels down each column around row `at`, with the first and the last repeated r times.
+	std::vector<uint16_t> sums((size_t)(w + 2 * r + 1));
+	uint16_t *col = sums.data() + r;
+	int at = -2;
+	for (int y = 0; y < h; y++) {
+		const uint8_t *row = line(y);
+		int a = 0, b = w;
+		while (a + kSpan <= w && !any_above(row + a, level)) {
+			a += kSpan;
+		}
+		while (a < w && row[a] <= level) {
+			a++;
+		}
+		if (a == w) {
+			continue;
+		}
+		while (b - kSpan > a && !any_above(row + b - kSpan, level)) {
+			b -= kSpan;
+		}
+		while (row[b - 1] <= level) {
+			b--;
+		}
+		if (at == y - 1) {
+			const uint8_t *__restrict in = line(y + r), *__restrict gone = line(y - 1 - r);
+			uint16_t *__restrict c = col;
+			for (int x = 0; x < w; x++) {
+				c[x] = (uint16_t)(c[x] + in[x] - gone[x]);
+			}
+		} else {
+			std::fill(col, col + w, (uint16_t)0);
+			for (int j = -r; j <= r; j++) {
+				const uint8_t *__restrict in = line(y + j);
+				uint16_t *__restrict c = col;
+				for (int x = 0; x < w; x++) {
+					c[x] = (uint16_t)(c[x] + in[x]);
+				}
+			}
+		}
+		at = y;
+		for (int i = 1; i <= r; i++) {
+			col[-i] = col[0];
+			col[w - 1 + i] = col[w - 1];
+		}
+		uint32_t s = 0;
+		for (int i = -r; i <= r; i++) {
+			s += col[a + i];
+		}
+		int8_t *dst = out + (size_t)y * (size_t)out_stride;
+		for (int x = a;; x++) {
+			// A saturating 8-bit add in the stock vector path; the same result as in int.
+			if (row[x] > level && (int)row[x] > (int)q.mean(s) + kAdaptiveOffset) {
+				dst[x] = 1;
+			}
+			if (x + 1 == b) {
+				break;
+			}
+			s += col[x + 1 + r];
+			s -= col[x - r];
+		}
+	}
+}
+
+} // namespace
+
 std::vector<uint8_t>
 box_mean(const ImageView &src, int block)
 {
@@ -237,28 +353,18 @@ box_mean(const ImageView &src, int block)
 		}
 	}
 
-	// OpenCV's 8-bit box filter sums in 16 bits and divides in 16.16 fixed point.
-	const int divisor = block * block;
-	const double exact = 65536.0 / divisor;
-	int scale = (int)std::floor(exact);
-	int bias = divisor / 2;
-	if (exact - scale < 0.5) {
-		bias++;
-	} else {
-		scale++;
-	}
-
+	const BoxScale q(block);
 	std::vector<uint8_t> mean((size_t)w * (size_t)h);
 	for (int x = 0; x < w; x++) {
 		uint32_t s = 0;
 		for (int j = -r; j <= r; j++) {
 			s += rows[(size_t)clampi(j, 0, h - 1) * (size_t)w + (size_t)x];
 		}
-		mean[(size_t)x] = (uint8_t)(((int)s + bias) * scale >> 16);
+		mean[(size_t)x] = q.mean(s);
 		for (int y = 1; y < h; y++) {
 			s += rows[(size_t)clampi(y + r, 0, h - 1) * (size_t)w + (size_t)x];
 			s -= rows[(size_t)clampi(y - r - 1, 0, h - 1) * (size_t)w + (size_t)x];
-			mean[(size_t)y * (size_t)w + (size_t)x] = (uint8_t)(((int)s + bias) * scale >> 16);
+			mean[(size_t)y * (size_t)w + (size_t)x] = q.mean(s);
 		}
 	}
 	return mean;
@@ -270,22 +376,20 @@ binarise(const ImageView &src, bool adaptive, int threshold, int *block_out)
 	const int w = src.width, h = src.height, pw = w + 2;
 	std::vector<int8_t> buf((size_t)pw * (size_t)(h + 2), 0);
 	int block = 0;
-	if (!adaptive) {
-		for (int y = 0; y < h; y++) {
-			int8_t *dst = buf.data() + (size_t)(y + 1) * (size_t)pw + 1;
-			for (int x = 0; x < w; x++) {
-				dst[x] = src.at(x, y) > threshold ? 1 : 0;
-			}
-		}
-	} else {
+	if (adaptive) {
 		block = (w > 15 && h > 15) ? 11 : 5;
-		std::vector<uint8_t> mean = box_mean(src, block);
+		above_mean(src, block, buf.data() + pw + 1, pw);
+	} else if (threshold < 255) {
 		for (int y = 0; y < h; y++) {
-			int8_t *dst = buf.data() + (size_t)(y + 1) * (size_t)pw + 1;
-			const uint8_t *m = mean.data() + (size_t)y * (size_t)w;
+			const uint8_t *__restrict in = src.data + (size_t)y * (size_t)src.stride;
+			int8_t *__restrict dst = buf.data() + (size_t)(y + 1) * (size_t)pw + 1;
+			if (threshold < 0) {
+				std::fill(dst, dst + w, (int8_t)1);
+				continue;
+			}
+			const uint8_t level = (uint8_t)threshold;
 			for (int x = 0; x < w; x++) {
-				// A saturating 8-bit add in the stock vector path; the same result as in int.
-				dst[x] = (int)src.at(x, y) > (int)m[x] + kAdaptiveOffset ? 1 : 0;
+				dst[x] = (int8_t)(in[x] > level);
 			}
 		}
 	}
@@ -305,6 +409,16 @@ find_outer_contours(int8_t *buf, int w, int h, ChainApprox approx, Point2i offse
 		int last_mark = 0;
 		int prev = 0;
 		for (int x = 1; x < w - 1; x++) {
+			if (prev == 0) {
+				// Nothing starts or ends among zeros, and nearly all are: 32 at a time.
+				uint64_t v[4];
+				while (x + 32 <= w - 1 && (memcpy(v, row + x, sizeof(v)), (v[0] | v[1] | v[2] | v[3]) == 0)) {
+					x += 32;
+				}
+				if (x >= w - 1) {
+					break;
+				}
+			}
 			int p = row[x];
 			if (p == prev) {
 				continue;

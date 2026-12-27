@@ -140,6 +140,33 @@ const int kGroups[44][5] = {
 constexpr int kViewpoints = 200;
 constexpr double kViewRadius = 0.6;   //!< metres around the LED centroid
 constexpr double kMatchRadius = 0.21; //!< per descriptor point, basis length 2
+constexpr size_t kLanes = 16;         //!< Table records looked at together: a loop of this length becomes vector code.
+
+/*!
+ * Mark the records of a block whose first point lies near (c[0], c[1]) and the second near (c[2], c[3]), in single
+ * precision: more than the match radius allows, never fewer (@ref room). Returns whether there are any.
+ */
+inline bool
+near_block(const float *__restrict x0, const float *__restrict y0, const float *__restrict x1, const float *__restrict y1,
+           const float *__restrict c, const float *__restrict limit, uint32_t *__restrict hit)
+{
+	const float cx0 = c[0], cy0 = c[1], cx1 = c[2], cy1 = c[3], l0 = limit[0], l1 = limit[1];
+	uint32_t any = 0;
+	for (size_t k = 0; k < kLanes; k++) {
+		const float dx = x0[k] - cx0, dy = y0[k] - cy0, ex = x1[k] - cx1, ey = y1[k] - cy1;
+		hit[k] = (uint32_t)(dx * dx + dy * dy <= l0) & (uint32_t)(ex * ex + ey * ey <= l1);
+		any |= hit[k];
+	}
+	return any != 0;
+}
+
+//! The match radius squared, with room for single precision's error at @p c.
+inline float
+room(const Vec2 &c)
+{
+	const double r = kMatchRadius + 1e-6 * (1.0 + std::fabs(c.x()) + std::fabs(c.y()));
+	return (float)(r * r * (1.0 + 1e-6));
+}
 
 } // namespace
 
@@ -226,10 +253,27 @@ IdTable::build_grid()
 	};
 	edges_x_ = edges(0);
 	edges_y_ = edges(1);
-	grid_.assign(kBins * kBins, {});
+	cells_.assign(kBins * kBins + 1, 0);
+	std::vector<uint32_t> cell(records_.size());
 	for (size_t i = 0; i < records_.size(); i++) {
 		int bx = bin(edges_x_, records_[i].pts[0].x()), by = bin(edges_y_, records_[i].pts[0].y());
-		grid_[bx * kBins + by].push_back((int)i);
+		cell[i] = (uint32_t)(bx * kBins + by);
+		cells_[cell[i] + 1]++;
+	}
+	for (int c = 0; c < kBins * kBins; c++) {
+		cells_[c + 1] += cells_[c];
+	}
+	order_.assign(records_.size(), 0);
+	for (std::vector<float> &v : near_) {
+		v.assign(records_.size() + kLanes, 1e30f); // the last block reads on, over records that match nothing
+	}
+	std::vector<uint32_t> next(cells_.begin(), cells_.end() - 1);
+	for (size_t i = 0; i < records_.size(); i++) {
+		uint32_t at = next[cell[i]]++;
+		order_[at] = (int)i;
+		for (int k = 0; k < 4; k++) {
+			near_[k][at] = (float)records_[i].pts[k / 2][k % 2];
+		}
 	}
 }
 
@@ -252,21 +296,24 @@ IdTable::lookup(const std::vector<Vec3> &bearings, bool mirror, int max_lists) c
 	if (n < 5 || records_.empty()) {
 		return out;
 	}
-	using Vote = std::vector<std::pair<int, int>>;
+	using Vote = std::array<std::pair<int, int>, 5>;
 	std::vector<std::pair<Vote, int>> votes; // in the order first found
 	std::map<Vote, size_t> index;
 	const double r2 = kMatchRadius * kMatchRadius;
+	std::vector<int> others, found;
+	std::vector<Vec3> rest;
+	std::vector<Vec2> q;
 	for (int i = 0; i < n; i++) {
 		for (int j = i + 1; j < n; j++) {
-			std::vector<int> others;
-			std::vector<Vec3> rest;
+			others.clear();
+			rest.clear();
 			for (int o = 0; o < n; o++) {
 				if (o != i && o != j) {
 					others.push_back(o);
 					rest.push_back(bearings[o]);
 				}
 			}
-			std::vector<Vec2> q(rest.size());
+			q.resize(rest.size());
 			basis_descriptor(bearings[i], bearings[j], rest.data(), (int)rest.size(), q.data());
 			if (mirror) {
 				for (Vec2 &p : q) {
@@ -274,53 +321,58 @@ IdTable::lookup(const std::vector<Vec3> &bearings, bool mirror, int max_lists) c
 				}
 			}
 			for (size_t k1 = 0; k1 < others.size(); k1++) {
-				// Records whose first point lies within the radius: the grid cells the disc touches.
+				// The grid cells a square around the disc of the match radius touches.
 				const Vec2 &c = q[k1];
 				int x0 = bin(edges_x_, c.x() - kMatchRadius), x1 = bin(edges_x_, c.x() + kMatchRadius);
 				int y0 = bin(edges_y_, c.y() - kMatchRadius), y1 = bin(edges_y_, c.y() + kMatchRadius);
-				std::vector<int> cand1;
-				for (int bx = x0; bx <= x1; bx++) {
-					for (int by = y0; by <= y1; by++) {
-						double nx = std::clamp(c.x(), edges_x_[bx], edges_x_[bx + 1]);
-						double ny = std::clamp(c.y(), edges_y_[by], edges_y_[by + 1]);
-						if ((Vec2(nx, ny) - c).squaredNorm() > r2) {
-							continue; // the disc misses this cell
-						}
-						for (int r : grid_[bx * kBins + by]) {
-							if ((records_[r].pts[0] - c).squaredNorm() <= r2) {
-								cand1.push_back(r);
-							}
-						}
-					}
-				}
 				for (size_t k2 = 0; k2 < others.size(); k2++) {
 					if (k2 == k1) {
 						continue;
 					}
-					std::vector<int> cand2;
-					for (int r : cand1) {
-						if ((records_[r].pts[1] - q[k2]).squaredNorm() <= r2) {
-							cand2.push_back(r);
+					// Records whose first point lies within the radius of k1's, and the second of k2's.
+					const Vec2 &d = q[k2];
+					const float centre[4] = {(float)c.x(), (float)c.y(), (float)d.x(), (float)d.y()};
+					const float limit[2] = {room(c), room(d)};
+					found.clear();
+					for (int bx = x0; bx <= x1; bx++) {
+						const size_t end = cells_[bx * kBins + y1 + 1];
+						for (size_t at = cells_[bx * kBins + y0]; at < end; at += kLanes) {
+							uint32_t hit[kLanes];
+							if (!near_block(near_[0].data() + at, near_[1].data() + at, near_[2].data() + at,
+							                near_[3].data() + at, centre, limit, hit)) {
+								continue;
+							}
+							for (size_t k = 0; k < kLanes && at + k < end; k++) {
+								if (hit[k] == 0) {
+									continue;
+								}
+								const IdRecord &r = records_[order_[at + k]];
+								if ((r.pts[0] - c).squaredNorm() <= r2 && (r.pts[1] - d).squaredNorm() <= r2) {
+									found.push_back(order_[at + k]);
+								}
+							}
 						}
+					}
+					if (found.empty()) {
+						continue;
 					}
 					for (size_t k3 = 0; k3 < others.size(); k3++) {
 						if (k3 == k1 || k3 == k2) {
 							continue;
 						}
-						for (int r : cand2) {
+						for (int r : found) {
 							if ((records_[r].pts[2] - q[k3]).squaredNorm() > r2) {
 								continue;
 							}
 							const auto &ids = records_[r].ids;
-							Vote v = {{i, ids[0]}, {j, ids[1]}, {others[k1], ids[2]}, {others[k2], ids[3]},
-							          {others[k3], ids[4]}};
+							Vote v = {{{i, ids[0]}, {j, ids[1]}, {others[k1], ids[2]}, {others[k2], ids[3]},
+							           {others[k3], ids[4]}}};
 							std::sort(v.begin(), v.end());
-							auto it = index.find(v);
-							if (it != index.end()) {
-								votes[it->second].second++;
-							} else {
-								index.emplace(v, votes.size());
+							auto [it, fresh] = index.emplace(v, votes.size());
+							if (fresh) {
 								votes.emplace_back(v, 1);
+							} else {
+								votes[it->second].second++;
 							}
 						}
 					}
@@ -332,7 +384,7 @@ IdTable::lookup(const std::vector<Vec3> &bearings, bool mirror, int max_lists) c
 	// (0x339b04, insertion sort only up to 6 elements), so equal counts end up in its order.
 	stock_sort(votes.begin(), votes.end(), [](const auto &a, const auto &b) { return a.second > b.second; }, 6);
 	for (size_t k = 0; k < votes.size() && (int)k < max_lists; k++) {
-		out.push_back(votes[k].first);
+		out.emplace_back(votes[k].first.begin(), votes[k].first.end());
 	}
 	return out;
 }

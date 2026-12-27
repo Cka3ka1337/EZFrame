@@ -34,6 +34,9 @@
 #include "util/u_misc.h"
 #include "util/u_time.h"
 
+#include <unistd.h>
+#include <sys/mman.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -84,10 +87,16 @@ struct pico4_controller
 	int device;
 	struct xrt_device *head;
 	struct pico4_ctrack *ctrack; //!< Guarded by lock; NULL once the HMD let go.
-	struct pico4_station *station; //!< Haptics; guarded by lock, NULL once the HMD let go.
+	struct pico4_station *station; //!< Haptics; guarded by station_lock, NULL once the HMD let go.
 	enum u_logging_level log_level;
 
 	struct os_mutex lock;
+	/*!
+	 * Held while the station is used, which can take 25 ms (another command waits for its answer). Under
+	 * @ref lock that held up pico4_controller_push, and with it the thread that brings the head's samples:
+	 * the view stood still when a controller buzzed. Never taken together with it.
+	 */
+	struct os_mutex station_lock;
 	int refs; //!< Monado's device and the HMD's sensor thread.
 
 	//! Axis mapping: aim axis i takes raw axis axes[i] times signs[i].
@@ -105,9 +114,11 @@ struct pico4_controller
 
 	struct pico4_blemcu_keys keys;
 	int64_t keys_ns;
+	int64_t capture_since_ns; //!< Since when the right hand's Capture button is down (0: up; -1: its hold is published).
+	uint8_t shown_buttons;    //!< The key bits published last (publish_buttons()).
 	struct pico4_blemcu_order order; //!< The 3DoF orientation's samples.
 	uint64_t imu_samples, key_packets;
-	uint64_t vibrations; //!< Motor frames sent; guarded by lock.
+	uint64_t vibrations; //!< Motor frames sent; guarded by station_lock.
 	int battery;         //!< The raw level of the last battery record, -1 before the first.
 	//! On the headset's radio (pico4_controller_set_connected): -1 not known yet, 0 gone, 1 there.
 	int connected;
@@ -257,6 +268,7 @@ unref(struct pico4_controller *c)
 		return;
 	}
 	os_mutex_destroy(&c->lock);
+	os_mutex_destroy(&c->station_lock);
 	m_imu_3dof_close(&c->fusion);
 	m_relation_history_destroy(&c->history);
 	u_device_free(&c->base);
@@ -268,8 +280,10 @@ pico4_controller_release(struct pico4_controller *c)
 	os_mutex_lock(&c->lock);
 	c->head = NULL;
 	c->ctrack = NULL;
-	c->station = NULL;
 	os_mutex_unlock(&c->lock);
+	os_mutex_lock(&c->station_lock);
+	c->station = NULL;
+	os_mutex_unlock(&c->station_lock);
 	unref(c);
 }
 
@@ -283,6 +297,67 @@ pico4_controller_destroy(struct xrt_device *xdev)
 	unref(c);
 }
 
+/*!
+ * The right controller's Capture button held for 0.8 s, for the session's recorder: its file
+ * $XDG_RUNTIME_DIR/pico4-capture-hold gets a new modification time once per hold. SteamVR hands an overlay
+ * application no buttons while the dashboard is open; the driver sees them always.
+ */
+static void
+capture_hold(struct pico4_controller *c, bool down)
+{
+	if (!down) {
+		c->capture_since_ns = 0;
+		return;
+	}
+	int64_t now = os_monotonic_get_ns();
+	if (c->capture_since_ns == 0) {
+		c->capture_since_ns = now;
+	} else if (c->capture_since_ns > 0 && now - c->capture_since_ns > (int64_t)800 * U_TIME_1MS_IN_NS) {
+		c->capture_since_ns = -1;
+		const char *dir = getenv("XDG_RUNTIME_DIR");
+		char path[512];
+		snprintf(path, sizeof(path), "%s/pico4-capture-hold", dir != NULL ? dir : "/run");
+		FILE *f = fopen(path, "we");
+		if (f != NULL) {
+			fprintf(f, "%lld\n", (long long)now);
+			fclose(f);
+		}
+	}
+}
+
+/*!
+ * Both controllers' key bits (enum pico4_blemcu_button; byte 0 left, 1 right) in $XDG_RUNTIME_DIR/pico4-buttons, for
+ * the session's own overlays: while a window of SteamVR's takes the laser, its input system gives them nothing.
+ */
+static void
+publish_buttons(struct pico4_controller *c, uint8_t buttons)
+{
+	static uint8_t *shared = NULL; // both controllers are updated from vrserver's one input thread
+	static bool tried = false;
+	if (!tried) {
+		tried = true;
+		const char *dir = getenv("XDG_RUNTIME_DIR");
+		char path[512];
+		snprintf(path, sizeof(path), "%s/pico4-buttons", dir != NULL ? dir : "/run");
+		int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+		if (fd >= 0 && ftruncate(fd, 16) == 0) {
+			void *m = mmap(NULL, 16, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+			shared = m != MAP_FAILED ? m : NULL;
+		}
+		if (fd >= 0) {
+			close(fd);
+		}
+	}
+	const uint8_t menus = PICO4_BLEMCU_BTN_HOME | PICO4_BLEMCU_BTN_APP;
+	if ((buttons & ~c->shown_buttons & menus) != 0) {
+		C_INFO(c, "Button: %s", (buttons & ~c->shown_buttons & PICO4_BLEMCU_BTN_HOME) != 0 ? "PICO" : "menu/capture");
+	}
+	c->shown_buttons = buttons;
+	if (shared != NULL) {
+		__atomic_store_n(&shared[c->device == PICO4_BLEMCU_LEFT ? 0 : 1], buttons, __ATOMIC_RELAXED);
+	}
+}
+
 static xrt_result_t
 pico4_controller_update_inputs(struct xrt_device *xdev)
 {
@@ -291,6 +366,8 @@ pico4_controller_update_inputs(struct xrt_device *xdev)
 	struct pico4_blemcu_keys k = c->keys;
 	int64_t ts = c->keys_ns;
 	os_mutex_unlock(&c->lock);
+
+	publish_buttons(c, (uint8_t)k.buttons);
 
 	struct xrt_input *in = c->base.inputs;
 	for (int i = 0; i < IN_COUNT; i++) {
@@ -301,6 +378,9 @@ pico4_controller_update_inputs(struct xrt_device *xdev)
 	in[IN_BY_CLICK].value.boolean = (k.buttons & PICO4_BLEMCU_BTN_BY) != 0;
 	in[IN_BY_TOUCH].value.boolean = (k.touch & PICO4_BLEMCU_TOUCH_BY) != 0;
 	in[IN_MENU_CLICK].value.boolean = (k.buttons & PICO4_BLEMCU_BTN_APP) != 0;
+	if (c->device != PICO4_BLEMCU_LEFT) {
+		capture_hold(c, in[IN_MENU_CLICK].value.boolean);
+	}
 	in[IN_SYSTEM_CLICK].value.boolean = (k.buttons & PICO4_BLEMCU_BTN_HOME) != 0;
 	in[IN_TRIGGER_CLICK].value.boolean = (k.buttons & PICO4_BLEMCU_BTN_TRIGGER) != 0;
 	in[IN_TRIGGER_VALUE].value.vec1.x = k.trigger / 255.0f;
@@ -387,6 +467,14 @@ pico4_controller_get_tracked_pose(struct xrt_device *xdev,
 	}
 	if (name == XRT_INPUT_PICO4_GRIP_POSE && c->has_aim_to_grip) {
 		pico4_aimgrip_apply(&c->aim_to_grip, &rel, out_relation);
+	} else if (name == XRT_INPUT_PICO4_AIM_POSE) {
+		/*
+		 * SteamVR's raw pose. Steam Link hands it to the computer turned by a fixed transform made for the raw
+		 * pose of a PICO 4 on PICO OS, which is not the aim pose: the controllers there sat 15 mm low and tipped by
+		 * 5 degrees. The render models' parts, aim and grip among them, carry the inverse (resources' json).
+		 */
+		static const struct xrt_pose aim_to_raw = {.orientation = {0.0410037f, 0, 0, 0.9991590f}, .position = {0.0027f, 0.0151f, -0.0026f}};
+		pico4_aimgrip_apply(&aim_to_raw, &rel, out_relation);
 	} else {
 		*out_relation = rel;
 	}
@@ -405,11 +493,11 @@ pico4_controller_set_output(struct xrt_device *xdev, enum xrt_output_name name, 
 	pico4_station_haptic_map(value->vibration.amplitude, value->vibration.duration_ns, &level, &duration_ms);
 	enum pico4_station_hand hand =
 	    c->device == PICO4_BLEMCU_LEFT ? PICO4_STATION_HAND_LEFT : PICO4_STATION_HAND_RIGHT;
-	// The station is used under the lock: the HMD closes it only after pico4_controller_release.
-	os_mutex_lock(&c->lock);
+	// The station is used under its lock: the HMD closes it only after pico4_controller_release.
+	os_mutex_lock(&c->station_lock);
 	int r = c->station != NULL ? pico4_station_motor(c->station, hand, level, duration_ms) : 0;
 	c->vibrations += c->station != NULL && r == 0;
-	os_mutex_unlock(&c->lock);
+	os_mutex_unlock(&c->station_lock);
 	if (r < 0) {
 		C_DEBUG(c, "vibration not sent: %d", r);
 	}
@@ -452,6 +540,7 @@ pico4_controller_create(int device,
 	c->log_level = log_level;
 	c->refs = 2;
 	os_mutex_init(&c->lock);
+	os_mutex_init(&c->station_lock);
 	parse_axes(left ? debug_get_option_pico4_controller_axes_left() : debug_get_option_pico4_controller_axes_right(),
 	           c->axes, c->signs);
 	char path[512], error[640];

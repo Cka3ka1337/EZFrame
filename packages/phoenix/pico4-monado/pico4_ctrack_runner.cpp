@@ -58,6 +58,16 @@ Runner::push_imu(Hand hand, const ImuSample &sample)
 void
 Runner::push_frames(int64_t t_ns, const std::array<ImageView, kCameras> &images)
 {
+	// Copied before the lock is taken: the sensors' thread passes every sample through it, the
+	// head's too, and waited for more than a megabyte each time.
+	for (int k = 0; k < kCameras; k++) {
+		const ImageView &v = images[k];
+		std::vector<uint8_t> &dst = filling_images_[k];
+		dst.resize((size_t)kImageWidth * kImageHeight);
+		for (int y = 0; y < kImageHeight; y++) {
+			memcpy(&dst[(size_t)y * kImageWidth], v.data + (size_t)y * v.stride, kImageWidth);
+		}
+	}
 	{
 		std::lock_guard<std::mutex> g(lock_);
 		if (stop_) {
@@ -67,14 +77,7 @@ Runner::push_frames(int64_t t_ns, const std::array<ImageView, kCameras> &images)
 		if (pending_) {
 			stats_.dropped++;
 		}
-		for (int k = 0; k < kCameras; k++) {
-			const ImageView &v = images[k];
-			std::vector<uint8_t> &dst = next_images_[k];
-			dst.resize((size_t)kImageWidth * kImageHeight);
-			for (int y = 0; y < kImageHeight; y++) {
-				memcpy(&dst[(size_t)y * kImageWidth], v.data + (size_t)y * v.stride, kImageWidth);
-			}
-		}
+		std::swap(next_images_, filling_images_);
 		pending_ = true;
 		pending_t_ = t_ns;
 	}

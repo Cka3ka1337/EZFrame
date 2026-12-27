@@ -15,6 +15,7 @@
  * @ingroup drv_pico4
  */
 
+#include "pico4_eye.h"
 #include "pico4_ctrack.h"
 
 #include "pico4_blemcu.h"
@@ -41,7 +42,13 @@ namespace {
 
 //! The HMD axes in the body frame and the HMD origin there (pico4_slam.h, PICO4_HMD_IN_BODY).
 const Quat kQ_BH(Eigen::AngleAxisd(-M_PI / 2, Vec3::UnitZ()));
-const Vec3 kP_BH(-0.025, 0.052, 0.04);
+Vec3
+p_bh()
+{
+	float p[3];
+	pico4_eye_in_body(p);
+	return Vec3(p[0], p[1], p[2]);
+}
 //! The tracker's world (+x up) from OpenXR's (+y up).
 const Quat kQ_W_XR(Eigen::AngleAxisd(-M_PI / 2, Vec3::UnitZ()));
 //! The aim frame in M: aim = (-m.y, m.x, m.z), the raw-axis mapping "x,-z,y" after the stock remap.
@@ -91,7 +98,7 @@ log_status(pico4_ctrack *t)
 		int64_t now_ns = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 		if (st.method >= 0 && t->head != nullptr && t->head(t->user, now_ns, &head)) {
 			// Position relative to the current head pose, in the tracker's world axes.
-			Pose T_WB = Pose(kQ_W_XR, Vec3::Zero()) * from_xrt(head) * Pose(kQ_BH, kP_BH).inverse();
+			Pose T_WB = Pose(kQ_W_XR, Vec3::Zero()) * from_xrt(head) * Pose(kQ_BH, p_bh()).inverse();
 			p = T_WB.inverse() * st.T_WM.t;
 		}
 		double tilt = NAN;
@@ -111,7 +118,7 @@ log_status(pico4_ctrack *t)
 	timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	if (t->head != nullptr && t->head(t->user, (int64_t)now.tv_sec * 1000000000 + now.tv_nsec, &head)) {
-		Pose T_WB = Pose(kQ_W_XR, Vec3::Zero()) * from_xrt(head) * Pose(kQ_BH, kP_BH).inverse();
+		Pose T_WB = Pose(kQ_W_XR, Vec3::Zero()) * from_xrt(head) * Pose(kQ_BH, p_bh()).inverse();
 		up = T_WB.q.conjugate() * Vec3::UnitX();
 	}
 	U_LOG_IFL_I(t->log_level, "Controller tracking: %llu sets, %llu solved, %llu IMU timeouts; up in the body %.3f %.3f %.3f; %s; %s",
@@ -182,7 +189,7 @@ pico4_ctrack_create(const char *calibration_dir, pico4_ctrack_head_fn head, void
 			return false;
 		}
 		// Body in OpenXR's world, then in the tracker's.
-		Pose T_XR_B = from_xrt(hmd) * Pose(kQ_BH, kP_BH).inverse();
+		Pose T_XR_B = from_xrt(hmd) * Pose(kQ_BH, p_bh()).inverse();
 		T_WH = Pose(kQ_W_XR, Vec3::Zero()) * T_XR_B;
 		return true;
 	}, FusionParams{}, on_publish);
