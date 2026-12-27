@@ -1,0 +1,22 @@
+# Для кода EZFrame на C и C++: hands/, pc/, trackers/, packages/phoenix/pico4-extras. Код overpressure
+# (pico4-monado, pico4-slamd) отформатирован по правилам Monado, этим файлом его не трогайте.
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: c++20
+ColumnLimit: 120
+IndentWidth: 4
+TabWidth: 4
+UseTab: ForContinuationAndIndentation
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortLambdasOnASingleLine: All
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterClass: true
+  AfterFunction: true
+  AfterStruct: true
+InsertBraces: true
+SeparateDefinitionBlocks: Always
+BreakTemplateDeclarations: MultiLine
+SortIncludes: Never
