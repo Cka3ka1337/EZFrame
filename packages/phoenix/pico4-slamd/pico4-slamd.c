@@ -33,6 +33,48 @@
 #define OTP_PATH "/data/stationservice/camera_otp.json"
 //! A set goes in once the IMU is this far past it.
 #define SET_DELAY_NS 30000000
+
+#define SYS_SCHED_SETATTR 274L
+#define SYS_FUTEX 98 //!< arm64
+#define FUTEX_WAIT 0
+#define FUTEX_WAKE 1
+//! The longest wait for a sample or a set: without any, the heartbeat and a stop still come this often.
+#define FEED_WAIT_MS 20
+//! Set when the driver turns out not to wake the waits on its counts (one built before them).
+static int g_ask;
+
+//! Sleeps until @p count (its low half, if it has 64 bits) is no longer @p seen and its writer woke it, or @p timeout_ms.
+static void
+count_wait(const void *count, uint32_t seen, int timeout_ms)
+{
+	const timespec_t limit = {timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000};
+	syscall(SYS_FUTEX, count, FUTEX_WAIT, (long)seen, &limit, (void *)0, 0L);
+}
+
+static void
+count_wake(const void *count)
+{
+	syscall(SYS_FUTEX, count, FUTEX_WAKE, 1L, (void *)0, (void *)0, 0L);
+}
+
+/*!
+ * The calling thread ahead of the game's threads, in the shortest slices: as the driver's sensor
+ * threads (pico4_eager.h), whose samples wait here again. With VRChat on every core the poses came
+ * more than 3 ms apart five times a second, with both once. The threads it starts are ordinary ones.
+ */
+static void
+eager(void)
+{
+	struct
+	{
+		uint32_t size, policy;
+		uint64_t flags;
+		int32_t nice;
+		uint32_t priority;
+		uint64_t runtime, deadline, period;
+	} attr = {sizeof(attr), 0, 1 /* SCHED_FLAG_RESET_ON_FORK */, -8, 0, 100000, 0, 0};
+	syscall(SYS_SCHED_SETATTR, 0L, &attr, 0L);
+}
 //! Temperature for samples without one: the gyro bias table's middle.
 #define DEFAULT_TEMPERATURE 30.0
 //! The range libSlam accepts as a temperature (°C); outside it the tracker ignores the value.
@@ -70,7 +112,7 @@ typedef int (*relocinfo_fn)(void *, void *);
 #define SESSION_BOUNDARY BOUNDARY_DIR "stdata.txt"
 #define RELOCALISED_BOUNDARY BOUNDARY_DIR "stdataforalgorithm.txt"
 //! PICO OS's tracker tries to relocalise for 8 s; with no relocalisation this long after its first
-//! frames (PICO4_SLAMD_RELOCALISE_S) the session is a new room until a later one.
+//! tracked pose (PICO4_SLAMD_RELOCALISE_S) the session is a new room until a later one.
 #define RELOCALISE_DEFAULT_S 10
 //! PICO OS's tracking service restarts a tracker lost for longer than this (restart_tracking_sec).
 #define RESTART_DEFAULT_S 10
@@ -235,12 +277,14 @@ settle_room(struct pico4_slam_feed *feed, uint32_t generation, void *h, relocinf
 				id = new_room_id();
 				room_table_add(id, map);
 				room_shape(id, shape);
-				double c = cos(yaw), sn = sin(yaw);
-				for (int i = 0; i < 4; i++) {
-					room_to_session(shape[i], c, sn, t, g_seen[i]);
-				}
 				dprintf(slamd_log_fd, "pico4-slamd: the room now has id %09llx (universe from %s)\n", (unsigned long long)id,
 				        map);
+			}
+			// The shape anew, level in this session's world: the tracker's copy carries the tilt
+			// between the two worlds, and every session added its own to the map.
+			double c = cos(yaw), sn = sin(yaw);
+			for (int i = 0; i < 4; i++) {
+				room_to_session(shape[i], c, sn, t, g_seen[i]);
 			}
 			write_boundary(SESSION_BOUNDARY, (const double(*)[3])g_seen, 4);
 		}
@@ -259,8 +303,8 @@ settle_room(struct pico4_slam_feed *feed, uint32_t generation, void *h, relocinf
 }
 
 static struct isp_tables g_tables;
-static uint16_t g_raw[PICO4_SLAM_FEED_CAMS][PICO4_SLAM_FEED_W * PICO4_SLAM_FEED_H];
-static uint8_t g_images[PICO4_SLAM_FEED_CAMS][PICO4_SLAM_FEED_W * PICO4_SLAM_FEED_H];
+//! The images of the set the tracker was given last, which its threads may still read, and the next one's.
+static uint8_t g_images[2][PICO4_SLAM_FEED_CAMS][PICO4_SLAM_FEED_W * PICO4_SLAM_FEED_H];
 
 /*
  * The see-through's depth mesh (vst.h), fed as PICO OS's see-through service feeds it: each pair
@@ -313,13 +357,13 @@ head_at(int64_t ts, uint8_t out[VST_HEAD_DATA_SIZE])
 
 //! Feed the forward pair (cameras 3 and 2: left and right as PICO OS's see-through names them).
 static void
-vst_feed_set(int64_t ts, int64_t exposure_ns)
+vst_feed_set(int64_t ts, int64_t exposure_ns, uint8_t (*images)[PICO4_SLAM_FEED_W * PICO4_SLAM_FEED_H])
 {
 	static uint8_t head[VST_HEAD_DATA_SIZE];
 	if (!head_at(ts, head)) {
 		return;
 	}
-	vst_feed(g_images[3], g_images[2], PICO4_SLAM_FEED_W, PICO4_SLAM_FEED_H, ts, exposure_ns, head);
+	vst_feed(images[3], images[2], PICO4_SLAM_FEED_W, PICO4_SLAM_FEED_H, ts, exposure_ns, head);
 	// The map points with each pair, while the tracker tracks (as PICO OS's service).
 	if (head[0x40] == 1 && head[0x41] == 1 && !__atomic_exchange_n(&g_points_lock, 1, __ATOMIC_ACQUIRE)) {
 		if (g_points_new) {
@@ -368,7 +412,7 @@ ae_thread(void *arg)
 	uint8_t sent_gains[4] = {0};
 	while (!__atomic_load_n(&c->stop, __ATOMIC_ACQUIRE)) {
 		if (!__atomic_load_n(&c->ready, __ATOMIC_ACQUIRE)) {
-			usleep(2000);
+			count_wait(&c->ready, 0, 100); // the frame thread wakes it; the limit is for the stop
 			continue;
 		}
 		uint16_t lines[8] = {0};
@@ -607,6 +651,8 @@ struct frames_ctx
 	int stop; //!< Set by the IMU thread before the tracker's stop.
 	struct ae_ctx *ae; //!< Or NULL.
 	int64_t last_set_ts; //!< The set before, for the cameras' rate.
+	int64_t age_sum, age_max; //!< How old the sets are when the tracker gets them, ns, since the last report.
+	uint64_t aged;
 };
 
 static void *
@@ -616,35 +662,63 @@ frame_thread(void *arg)
 	struct pico4_slam_feed *feed = c->feed;
 	static uint8_t items[4 * 0x48];
 	struct vec frames = {items, items + 4 * 0x48, items + 4 * 0x48};
+	// The set whose images are ready (its count + 1), and what goes with them.
+	uint64_t ready = 0;
+	int64_t ts = 0, sof[4] = {0};
+	uint32_t lines[4] = {0}, gain[4] = {0};
+	int given = 0;
+	eager();
 	while (!__atomic_load_n(&c->stop, __ATOMIC_ACQUIRE)) {
 		uint64_t sw = __atomic_load_n(&feed->sets_written, __ATOMIC_ACQUIRE);
 		if (sw - c->sr > PICO4_SLAM_FEED_SETS - 1) {
 			__atomic_fetch_add(&c->skipped, sw - c->sr - (PICO4_SLAM_FEED_SETS - 1), __ATOMIC_RELAXED);
 			c->sr = sw - (PICO4_SLAM_FEED_SETS - 1);
 		}
-		const struct pico4_slam_feed_set *s = &feed->sets[c->sr % PICO4_SLAM_FEED_SETS];
-		if (c->sr == sw || s->ts_ns + SET_DELAY_NS > __atomic_load_n(&c->imu_fed_ts, __ATOMIC_ACQUIRE)) {
-			usleep(1000);
+		if (c->sr == sw) {
+			count_wait(&feed->sets_written, (uint32_t)sw, __atomic_load_n(&g_ask, __ATOMIC_RELAXED) ? 1 : FEED_WAIT_MS);
 			continue;
 		}
-		int64_t ts = s->ts_ns;
-		uint32_t lines[4], gain[4];
-		int64_t sof[4];
-		memcpy(g_raw, s->pixels, sizeof(g_raw));
-		memcpy(lines, s->exposure_lines, sizeof(lines));
-		memcpy(gain, s->gain, sizeof(gain));
-		memcpy(sof, s->sof_ns, sizeof(sof));
-		// The driver may have reused the slot while it was copied.
-		if (__atomic_load_n(&feed->sets_written, __ATOMIC_ACQUIRE) - c->sr >= PICO4_SLAM_FEED_SETS) {
-			__atomic_fetch_add(&c->skipped, 1, __ATOMIC_RELAXED);
-			c->sr++;
+		uint8_t(*images)[PICO4_SLAM_FEED_W * PICO4_SLAM_FEED_H] = g_images[given ^ 1];
+		if (ready != c->sr + 1) {
+			// The images as soon as the set is there: it waits for its turn anyway, and made after
+			// that they came 5 ms late, 14 with a game on every core.
+			const struct pico4_slam_feed_set *s = &feed->sets[c->sr % PICO4_SLAM_FEED_SETS];
+			ts = s->ts_ns;
+			memcpy(lines, s->exposure_lines, sizeof(lines));
+			memcpy(gain, s->gain, sizeof(gain));
+			memcpy(sof, s->sof_ns, sizeof(sof));
+			// The auto exposure takes the set when it is done with the one before.
+			bool to_ae = c->ae != 0 && !__atomic_load_n(&c->ae->ready, __ATOMIC_ACQUIRE);
+			for (int k = 0; k < 4; k++) {
+				isp_process(&g_tables, s->pixels[k], PICO4_SLAM_FEED_W, images[k], to_ae ? g_linear[k] : 0);
+			}
+			// The driver may have reused the slot meanwhile.
+			if (__atomic_load_n(&feed->sets_written, __ATOMIC_ACQUIRE) - c->sr >= PICO4_SLAM_FEED_SETS) {
+				__atomic_fetch_add(&c->skipped, 1, __ATOMIC_RELAXED);
+				c->sr++;
+				continue;
+			}
+			ready = c->sr + 1;
+			// Sets come at half the cameras' rate: 40 ms apart at 50 Hz, 33 ms at 60 Hz.
+			if (c->ae != 0 && c->last_set_ts != 0 && ts - c->last_set_ts > 25000000 && ts - c->last_set_ts < 45000000) {
+				__atomic_store_n(&c->ae->fps, ts - c->last_set_ts < 36700000 ? 60 : AE_FPS, __ATOMIC_RELAXED);
+			}
+			c->last_set_ts = ts;
+			if (to_ae) {
+				memcpy(c->ae->lines, lines, sizeof(lines));
+				memcpy(c->ae->gain, gain, sizeof(gain));
+				__atomic_store_n(&c->ae->ready, 1, __ATOMIC_RELEASE);
+				count_wake(&c->ae->ready);
+			}
+		}
+		const int64_t early = ts + SET_DELAY_NS - __atomic_load_n(&c->imu_fed_ts, __ATOMIC_ACQUIRE);
+		if (early > 0) {
+			// The samples come in real time, so the set's turn comes in as long.
+			usleep(early > 10000000 ? 10000 : early < 200000 ? 200 : (unsigned)(early / 1000));
 			continue;
 		}
 		uint64_t n = __atomic_load_n(&c->sets_fed, __ATOMIC_RELAXED);
-		// The auto exposure takes the set when it is done with the one before.
-		bool to_ae = c->ae != 0 && !__atomic_load_n(&c->ae->ready, __ATOMIC_ACQUIRE);
 		for (int k = 0; k < 4; k++) {
-			isp_process(&g_tables, g_raw[k], PICO4_SLAM_FEED_W, g_images[k], to_ae ? g_linear[k] : 0);
 			uint8_t *it = items + k * 0x48;
 			memset(it, 0, 0x48);
 			it[0] = (uint8_t)k;
@@ -656,25 +730,22 @@ frame_thread(void *arg)
 			put64(it + 0x28, (uint64_t)ts);
 			put64(it + 0x30, 13 + n);
 			put32(it + 0x38, PICO4_SLAM_FEED_W * PICO4_SLAM_FEED_H);
-			const uint8_t *px = g_images[k];
+			const uint8_t *px = images[k];
 			memcpy(it + 0x40, &px, 8);
 		}
-		// Sets come at half the cameras' rate: 40 ms apart at 50 Hz, 33 ms at 60 Hz.
-		if (c->ae != 0 && c->last_set_ts != 0 && ts - c->last_set_ts > 25000000 && ts - c->last_set_ts < 45000000) {
-			__atomic_store_n(&c->ae->fps, ts - c->last_set_ts < 36700000 ? 60 : AE_FPS, __ATOMIC_RELAXED);
-		}
-		c->last_set_ts = ts;
-		if (to_ae) {
-			memcpy(c->ae->lines, lines, sizeof(lines));
-			memcpy(c->ae->gain, gain, sizeof(gain));
-			__atomic_store_n(&c->ae->ready, 1, __ATOMIC_RELEASE);
+		const int64_t age = now_ns(CLOCK_MONOTONIC) - ts;
+		__atomic_fetch_add(&c->age_sum, age, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&c->aged, 1, __ATOMIC_RELAXED);
+		if (age > __atomic_load_n(&c->age_max, __ATOMIC_RELAXED)) {
+			__atomic_store_n(&c->age_max, age, __ATOMIC_RELAXED);
 		}
 		c->image(c->h, 0, &frames);
 		// The depth mesh only while the driver asks for it (SteamVR's room view).
 		if (g_vst && (uint64_t)now_ns(CLOCK_MONOTONIC) - __atomic_load_n(&feed->mesh_wanted_ns, __ATOMIC_ACQUIRE) <
 		                 1000000000ull) {
-			vst_feed_set(ts, lines[3]);
+			vst_feed_set(ts, lines[3], images);
 		}
+		given ^= 1;
 		__atomic_store_n(&c->sets_fed, n + 1, __ATOMIC_RELAXED);
 		c->sr++;
 	}
@@ -810,12 +881,12 @@ main(int argc, char **argv, char **envp)
 	}
 	int64_t started = now_ns(CLOCK_MONOTONIC), reloc_checked = 0;
 	bool room_settled = false, relocalised = false;
-	// The tracker's time to relocalise runs from its first frame set, which the frame thread hands
-	// over only with the IMU past it: the cameras can take 10 s to start after a failed sync.
+	// The tracker's time to relocalise runs from its first tracked pose. Before it there is no room,
+	// new or known: from the first frames on, a headset in the dark began a room, and a universe
+	// of SteamVR's with it, each time its tracker started.
 	const char *relocalise_env = getenv("PICO4_SLAMD_RELOCALISE_S");
 	const int64_t relocalise_ns = (int64_t)(relocalise_env != 0 ? atoi(relocalise_env) : RELOCALISE_DEFAULT_S) * 1000000000LL;
-	uint64_t sets_at_start = 0;
-	int64_t input_since = 0;
+	int64_t tracking_since = 0;
 	uint64_t floor_requests = __atomic_load_n(&feed->floor_requests, __ATOMIC_ACQUIRE);
 	const char *restart_env = getenv("PICO4_SLAMD_RESTART_S");
 	const int64_t restart_ns = (int64_t)(restart_env != 0 ? atoi(restart_env) : RESTART_DEFAULT_S) * 1000000000LL;
@@ -861,6 +932,7 @@ main(int argc, char **argv, char **envp)
 	bool known = false;
 	// The longest time between two poses in each report: bursts show here.
 	int64_t last_pose_wall = 0, longest_gap = 0;
+	eager();
 	for (;;) {
 		int64_t now = now_ns(CLOCK_MONOTONIC);
 		feed->slamd_heartbeat_ns = (uint64_t)now;
@@ -904,10 +976,7 @@ main(int argc, char **argv, char **envp)
 				dprintf(slamd_log_fd, "pico4-slamd: ground detection again (room setup)\n");
 			}
 		}
-		if (input_since == 0 && __atomic_load_n(&frames.sets_fed, __ATOMIC_RELAXED) != sets_at_start) {
-			input_since = now;
-		}
-		if (!room_settled && input_since != 0 && now - input_since > relocalise_ns) {
+		if (!room_settled && tracking_since != 0 && now - tracking_since > relocalise_ns) {
 			settle_room(feed, generation, h, relocinfo);
 			room_settled = true;
 		}
@@ -917,7 +986,16 @@ main(int argc, char **argv, char **envp)
 			ir = iw - PICO4_SLAM_FEED_IMU;
 		}
 		if (ir == iw) {
-			usleep(200);
+			if (g_ask) {
+				usleep(200);
+				continue;
+			}
+			count_wait(&feed->imu_written, (uint32_t)iw, FEED_WAIT_MS);
+			if (now_ns(CLOCK_MONOTONIC) - now >= FEED_WAIT_MS * 1000000LL &&
+			    __atomic_load_n(&feed->imu_written, __ATOMIC_ACQUIRE) - iw > 3) {
+				__atomic_store_n(&g_ask, 1, __ATOMIC_RELAXED);
+				dprintf(slamd_log_fd, "pico4-slamd: the driver does not wake this service with its samples (an older one); asking every 0.2 ms\n");
+			}
 			continue;
 		}
 		const struct pico4_slam_feed_imu e = feed->imu[ir % PICO4_SLAM_FEED_IMU];
@@ -968,6 +1046,9 @@ main(int argc, char **argv, char **envp)
 			}
 			__atomic_store_n(&feed->poses_written, w + 1, __ATOMIC_RELEASE);
 			tracked += p->confidence > 0;
+			if (tracking_since == 0 && p->confidence > 0) {
+				tracking_since = now;
+			}
 			// PICO OS's watchdog: a drop from 1 to 0 starts the clock (CLOCK_BOOTTIME, as there);
 			// any confidence clears it.
 			if (p->confidence == 0 && last_confidence == 1) {
@@ -1001,8 +1082,7 @@ main(int argc, char **argv, char **envp)
 			started = now_ns(CLOCK_MONOTONIC);
 			room_settled = false;
 			relocalised = false;
-			sets_at_start = __atomic_load_n(&frames.sets_fed, __ATOMIC_RELAXED);
-			input_since = 0;
+			tracking_since = 0;
 			last_confidence = 0;
 			frames.h = h;
 			frames.sr = __atomic_load_n(&feed->sets_written, __ATOMIC_ACQUIRE);
@@ -1015,15 +1095,18 @@ main(int argc, char **argv, char **envp)
 		}
 		if (now >= report) {
 			double cpu = (double)(now_ns(CLOCK_PROCESS_CPUTIME_ID) - cpu0) / (double)(now - wall0);
+			const uint64_t aged = __atomic_exchange_n(&frames.aged, 0, __ATOMIC_RELAXED);
+			const double age = (double)__atomic_exchange_n(&frames.age_sum, 0, __ATOMIC_RELAXED) / 1e6 / (double)(aged ? aged : 1);
 			dprintf(slamd_log_fd,
 			        "pico4-slamd: %llu frame sets, %llu IMU samples, %llu tracked poses, %llu skipped; IMU at "
-			        "%.1f C%s; pose %.1f ms after its sample, longest gap between poses %.1f ms; CPU %.0f %% of "
-			        "one core\n",
+			        "%.1f C%s; pose %.1f ms after its sample, longest gap between poses %.1f ms; a set %.1f ms after "
+			        "its exposure, %.1f at most; CPU %.0f %% of one core\n",
 			        (unsigned long long)__atomic_load_n(&frames.sets_fed, __ATOMIC_RELAXED),
 			        (unsigned long long)imu_fed, (unsigned long long)tracked,
 			        (unsigned long long)(skipped + __atomic_load_n(&frames.skipped, __ATOMIC_RELAXED)), sample[6],
 			        known ? "" : " (none reported, default)", (double)(now_ns(CLOCK_MONOTONIC) - e.ts_ns) / 1e6,
-			        (double)longest_gap / 1e6, 100.0 * cpu);
+			        (double)longest_gap / 1e6, age, (double)__atomic_exchange_n(&frames.age_max, 0, __ATOMIC_RELAXED) / 1e6,
+			        100.0 * cpu);
 			longest_gap = 0;
 			report = now + 10000000000LL;
 		}

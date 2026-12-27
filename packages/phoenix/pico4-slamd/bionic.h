@@ -61,6 +61,7 @@ int dup2(int, int);
 int setenv(const char *, const char *, int);
 int rename(const char *, const char *);
 int unlink(const char *);
+long syscall(long, ...);
 double atan2(double, double);
 double sin(double);
 double cos(double);

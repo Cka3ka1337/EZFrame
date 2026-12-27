@@ -6,10 +6,14 @@
  * replaces the sensor's metadata row), black level 16 off, a per-pixel lens-shading gain
  * (128 = 1x) and a 10-to-8-bit gamma table. Both tables come from PICO OS's configuration at
  * run time (config_lsc*.txt, chosen by the camera modules' vendor; config_gma10.txt).
- * Plain C: the host tests build it too.
+ * Plain C, which the host tests build too, and the same with NEON for the headset (test_isp.c holds
+ * the two against each other where it runs on arm64).
  */
 #pragma once
 #include <stdint.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #define ISP_W 640
 #define ISP_H 480
@@ -139,7 +143,7 @@ isp_otp_json(const uint8_t ids[4], char *out, int size)
  * exposure takes.
  */
 static inline void
-isp_process(const struct isp_tables *t, const uint16_t *rows, int stride, uint8_t *out, uint16_t *linear)
+isp_process_c(const struct isp_tables *t, const uint16_t *rows, int stride, uint8_t *out, uint16_t *linear)
 {
 	for (int y = 0; y < ISP_H; y++) {
 		// Row 0 is the first scene row again; the last scene row drops out.
@@ -163,3 +167,48 @@ isp_process(const struct isp_tables *t, const uint16_t *rows, int stride, uint8_
 		}
 	}
 }
+
+#if defined(__ARM_NEON)
+//! Four samples (at most 1023 each) through the gamma table: four bytes.
+static inline uint64_t
+isp_gamma4(const uint8_t *gamma, uint64_t v)
+{
+	return (uint64_t)gamma[v & 0xffff] | (uint64_t)gamma[(v >> 16) & 0xffff] << 8 |
+	       (uint64_t)gamma[(v >> 32) & 0xffff] << 16 | (uint64_t)gamma[v >> 48] << 24;
+}
+
+/*!
+ * isp_process_c, eight pixels at a time; the four cameras' 37 million pixels a second took 7 % of all the
+ * headset's work with the plain one. The first clamp there cannot act (1023 - 16, plus 3), and the product
+ * saturates at 65535 before the second, which it does not change.
+ */
+static inline void
+isp_process(const struct isp_tables *t, const uint16_t *rows, int stride, uint8_t *out, uint16_t *linear)
+{
+	const uint16x8_t ten = vdupq_n_u16(0x3ff), black = vdupq_n_u16(16);
+	const uint8_t *gamma = t->gamma;
+	for (int y = 0; y < ISP_H; y++) {
+		const uint16_t *in = rows + (long)(y == 0 ? 0 : y - 1) * stride, *lsc = t->lsc + y * ISP_W;
+		uint8_t *o = out + y * ISP_W;
+		uint16_t *l = linear != 0 ? linear + y * ISP_W : 0;
+		for (int x = 0; x < ISP_W; x += 8) {
+			uint16x8_t v = vqsubq_u16(vandq_u16(vld1q_u16(in + x), ten), black);
+			v = vsraq_n_u16(v, v, 8);
+			const uint16x8_t g = vld1q_u16(lsc + x);
+			v = vqshrn_high_n_u32(vqshrn_n_u32(vmull_u16(vget_low_u16(v), vget_low_u16(g)), 7), vmull_high_u16(v, g), 7);
+			v = vminq_u16(v, ten);
+			if (l != 0) {
+				vst1q_u16(l + x, v);
+			}
+			const uint64x2_t d = vreinterpretq_u64_u16(v);
+			vst1_u8(o + x, vcreate_u8(isp_gamma4(gamma, vgetq_lane_u64(d, 0)) | isp_gamma4(gamma, vgetq_lane_u64(d, 1)) << 32));
+		}
+	}
+}
+#else
+static inline void
+isp_process(const struct isp_tables *t, const uint16_t *rows, int stride, uint8_t *out, uint16_t *linear)
+{
+	isp_process_c(t, rows, stride, out, linear);
+}
+#endif

@@ -101,6 +101,31 @@ main(void)
 	           isp_otp_id(json, (long)strlen(json), 2) == 0,
 	       "json round trip: %s", json);
 
+	// The headset's version against the plain one, bit for bit: every sample value with every kind of gain, the
+	// bits above the ten the sensor delivers set as well, a wider stride, with and without the linear output.
+	static uint16_t wide_rows[ISP_H * (ISP_W + 32)], linear_c[ISP_W * ISP_H];
+	static uint8_t out_c[ISP_W * ISP_H];
+	uint32_t seed = 1;
+	for (int round = 0; round < 6; round++) {
+		for (int i = 0; i < 1024; i++) {
+			t.gamma[i] = (uint8_t)(seed = seed * 1664525u + 1013904223u, seed >> 24);
+		}
+		for (int i = 0; i < ISP_W * ISP_H; i++) {
+			seed = seed * 1664525u + 1013904223u;
+			t.lsc[i] = (uint16_t)(round < 3 ? 128 + (seed >> 23) : seed >> 16);
+		}
+		for (int i = 0; i < ISP_H * (ISP_W + 32); i++) {
+			seed = seed * 1664525u + 1013904223u;
+			wide_rows[i] = (uint16_t)(round % 2 ? seed >> 16 : (uint32_t)i & 0x3ff);
+		}
+		memset(linear, 0xab, sizeof(linear));
+		memset(linear_c, 0xab, sizeof(linear_c));
+		isp_process(&t, wide_rows, ISP_W + 32, out, round < 4 ? linear : NULL);
+		isp_process_c(&t, wide_rows, ISP_W + 32, out_c, round < 4 ? linear_c : NULL);
+		EXPECT(memcmp(out, out_c, sizeof(out)) == 0, "round %d: pixels differ from the plain version", round);
+		EXPECT(memcmp(linear, linear_c, sizeof(linear)) == 0, "round %d: samples differ from the plain version", round);
+	}
+
 	if (failures == 0) {
 		printf("test_isp: passed\n");
 	}

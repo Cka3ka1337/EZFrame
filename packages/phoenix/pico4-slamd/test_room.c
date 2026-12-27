@@ -109,6 +109,33 @@ main(void)
 		               sqrt);
 		EXPECT(rms >= 0 && rms < 1e-5 && fabs(got_yaw - turn) < 1e-5, "id shape fit %g", rms);
 	}
+	// The same from a world a few degrees off level, as maps get over their sessions, and the shape
+	// level again from the fit, as the next one is saved.
+	for (int k = 0; k < 3; k++) {
+		for (double tilt = -5; tilt <= 5; tilt += 0.5) {
+			double shape[4][3], seen_tilted[4][3], again[4][3];
+			room_shape(ids[k], shape);
+			const double ct = cos(tilt * PI / 180), st = sin(tilt * PI / 180);
+			for (int i = 0; i < 4; i++) {
+				double p[3];
+				room_to_session(shape[i], cos(turn), sin(turn), shift, p);
+				seen_tilted[i][0] = (float)(ct * p[0] - st * p[1]);
+				seen_tilted[i][1] = (float)(st * p[0] + ct * p[1]);
+				seen_tilted[i][2] = (float)p[2];
+			}
+			uint64_t got = 0;
+			EXPECT(room_decode((const double(*)[3])seen_tilted, 4, &got, sqrt) == 0 && got == ids[k],
+			       "id %llx back as %llx at %.1f degrees", (unsigned long long)ids[k], (unsigned long long)got, tilt);
+			rms = room_fit((const double(*)[3])seen_tilted, (const double(*)[3])shape, 4, &got_yaw, got_t, atan2, sin,
+			               cos, sqrt);
+			EXPECT(rms >= 0 && rms < 0.13, "tilted fit %g at %.1f degrees", rms, tilt);
+			for (int i = 0; i < 4; i++) {
+				room_to_session(shape[i], cos(got_yaw), sin(got_yaw), got_t, again[i]);
+				EXPECT(fabs(again[i][0] - again[0][0]) < 1e-9, "level again");
+			}
+			EXPECT(room_decode((const double(*)[3])again, 4, &got, sqrt) == 0 && got == ids[k], "id level again");
+		}
+	}
 	// Not a room shape: a boundary someone drew.
 	const double drawn[4][3] = {{-1.5, 0, 0}, {-1.5, 3.1, 0.2}, {-1.5, 2.7, 2.9}, {-1.5, -0.4, 2.5}};
 	uint64_t none;

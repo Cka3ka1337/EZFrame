@@ -89,6 +89,10 @@ struct pico4_slam_feed
 {
 	uint64_t magic;
 	uint32_t version, generation; //!< generation: bumped by the driver at each start.
+	/*!
+	 * Each ring's count. The low halves of the first two are futexes: the driver wakes one waiter
+	 * after every sample and set, so pico4-slamd sleeps until there is something to do.
+	 */
 	uint64_t imu_written, sets_written, poses_written;
 	uint64_t slamd_heartbeat_ns; //!< pico4-slamd's last activity.
 	/*!
@@ -141,4 +145,27 @@ struct pico4_slam_feed
 	 * detection again, so the floor comes from what the head sees then.
 	 */
 	uint64_t floor_requests;
+};
+
+/*!
+ * Every exposure of the tracking cameras for hand tracking, while it asks for them: the asker keeps
+ * a @ref pico4_hand_ask younger than 0.4 s in @ref PICO4_HAND_ASK_PATH; the driver then
+ * puts the station into PICO OS's hand mode and writes the sets here, at the full camera rate.
+ */
+#define PICO4_HAND_ASK_PATH "/dev/shm/pico4-hands-ask60"
+#define PICO4_HAND_SETS_PATH "/dev/shm/pico4-hand-sets"
+#define PICO4_HAND_SETS_MAGIC 0x31534e4148344350ull //!< "PC4HANS1"
+
+struct pico4_hand_ask
+{
+	int64_t time_ns;    //!< CLOCK_MONOTONIC, 0: no longer wanted.
+	uint32_t max_lines; //!< The longest exposure of the frames between the scene's, 0: the scene's own.
+	uint32_t reserved;
+};
+
+struct pico4_hand_sets
+{
+	uint64_t magic;
+	uint64_t written;
+	struct pico4_slam_feed_set sets[PICO4_SLAM_FEED_SETS];
 };

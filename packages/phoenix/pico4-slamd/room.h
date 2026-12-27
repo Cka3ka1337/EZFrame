@@ -44,7 +44,9 @@ room_shape(uint64_t id, double out[4][3])
 }
 
 /*!
- * The id a reference shape carries, from its sides (in any world, turned and shifted): 0 and
+ * The id a reference shape carries, from its sides (in any world, turned and shifted, and tilted:
+ * each session levels its world anew, half a degree off the map's at times, and a side seen from
+ * above is then 50 um too short, a quarter of a step: a room of many sessions lost its id): 0 and
  * @p out_id, or -1 if the points are not such a shape. @p sqrt_fn is libm's.
  */
 static inline int
@@ -55,8 +57,8 @@ room_decode(const double (*p)[3], int n, uint64_t *out_id, double (*sqrt_fn)(dou
 	}
 	double d[4];
 	for (int i = 0; i < 4; i++) {
-		double dy = p[(i + 1) % 4][1] - p[i][1], dz = p[(i + 1) % 4][2] - p[i][2];
-		d[i] = sqrt_fn(dy * dy + dz * dz);
+		double dx = p[(i + 1) % 4][0] - p[i][0], dy = p[(i + 1) % 4][1] - p[i][1], dz = p[(i + 1) % 4][2] - p[i][2];
+		d[i] = sqrt_fn(dx * dx + dy * dy + dz * dz);
 	}
 	uint64_t v[3];
 	double l[3];
