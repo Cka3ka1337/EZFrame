@@ -1,0 +1,6 @@
+# The IOMMU forgets addresses in batches (DMA-FQ, the kernel's "lazy" mode, a PC's usual one) instead of with every
+# unmapping (strict, this kernel's default), for the two devices that map and unmap all the time while the headset
+# streams: the Wi-Fi chip, for every packet, and the Compute DSP's FastRPC banks, for the buffers of every call.
+# Measured in a stream: 4.5 % of all the processors' work.
+ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x17cb", ATTR{device}=="0x1101", ATTR{iommu_group/type}=="DMA", ATTR{iommu_group/type}="DMA-FQ"
+ACTION=="add", SUBSYSTEM=="platform", DEVPATH=="*/8300000.remoteproc/*", ENV{OF_COMPATIBLE_0}=="qcom,fastrpc-compute-cb", ATTR{iommu_group/type}=="DMA", ATTR{iommu_group/type}="DMA-FQ"
