@@ -1,0 +1,30 @@
+#!/bin/bash
+shopt -s extglob
+# podman for Steam's Android games (Lepton). Steam lists SteamVR's directories in STEAM_COMPAT_MOUNTS while it takes
+# SteamVR for a running game, which is so after SteamVR was started again; Lepton mounts them once more by itself, and
+# podman refuses: "/opt/steamvr: duplicate mount destination". No Android game started until the headset was restarted.
+# Of several mounts with one destination the last one stays here, which is Lepton's own. The rest passes unchanged.
+real=${PODMAN_REAL:-/usr/bin/podman}
+[[ " $* " == *" --mount "* ]] || exec "$real" "$@"
+
+args=("$@")
+declare -A last
+destination() {
+	dest=
+	[[ ${args[$1]} == --mount && ,${args[$1 + 1]-} == *,@(destination|target|dst)=* ]] || return
+	dest=,${args[$1 + 1]}
+	dest=${dest##*,@(destination|target|dst)=}
+	dest=${dest%%,*}
+}
+for ((i = 0; i < ${#args[@]}; i++)); do
+	destination $i && last[$dest]=$i
+done
+keep=()
+for ((i = 0; i < ${#args[@]}; i++)); do
+	if destination $i && [[ ${last[$dest]} != "$i" ]]; then
+		((i++))
+		continue
+	fi
+	keep+=("${args[i]}")
+done
+exec "$real" "${keep[@]}"
