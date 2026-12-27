@@ -224,6 +224,17 @@ pico4_station_close(struct pico4_station *st);
 void
 pico4_station_set_camera_hz(struct pico4_station *st, unsigned hz);
 
+//! The rate in use.
+unsigned
+pico4_station_get_camera_hz(const struct pico4_station *st);
+
+/*!
+ * Another rate in a running session, between a camera stop and the next start. The station takes a rate only as the answer
+ * to its announcement (measured: a later command changes nothing), so it is reset; the controllers are back within a second.
+ */
+int
+pico4_station_change_camera_hz(struct pico4_station *st, unsigned hz);
+
 /*!
  * Power-cycle the station and answer its announcement with the camera frame
  * rate (50 Hz unless set otherwise), after which it accepts camera commands. Controllers reconnect
@@ -276,6 +287,7 @@ struct pico4_station_exposure
 //! PICO OS's limits for controller-LED exposures: at most 10 lines, gain below 33.
 #define PICO4_STATION_LED_MAX_LINES 10
 #define PICO4_STATION_LED_MAX_GAIN 32
+#define PICO4_STATION_HAND_MAX_GAIN 248
 
 /*!
  * The u16 PICO OS puts in bytes 13-14 of every CameraSetPara at a 50 Hz camera rate (160 at
@@ -307,6 +319,14 @@ pico4_station_camera_para_each(uint8_t out[28],
  */
 int
 pico4_station_camera_set_each(struct pico4_station *st, const struct pico4_station_exposure scene[4]);
+
+/*!
+ * PICO OS's full hand mode: the exposures between the scene's, otherwise short ones for the
+ * controllers' LEDs, are given to hand tracking. The controllers are not seen meanwhile.
+ * They are the scene's, no longer than @p max_lines (0: any); the next exposure command applies it.
+ */
+int
+pico4_station_camera_hand_mode(struct pico4_station *st, bool on, unsigned max_lines);
 
 /*!
  * The tracking cameras' module (vendor) ids, as PICO OS's station service reads them from the

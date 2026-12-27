@@ -18,6 +18,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <stdio.h>
 
 #ifdef __cplusplus
@@ -52,10 +53,11 @@ typedef void (*pico4_cam_log_fn)(void *user, enum pico4_cam_log_level level, con
 struct pico4_cam_config
 {
 	unsigned slots;               //!< Bitmask of sensor slots 0-4 (4: the RGB camera).
-	unsigned ring;                //!< Buffers per camera, 4-8.
+	unsigned ring;                //!< Buffers per tracking camera, 4-8 (the RGB camera: PICO4_CAM_RING_MIN).
 	unsigned rgb_exposure_lines;  //!< The RGB camera's exposure (4-PICO4_CAM_RGB_MAX_LINES), 0: 1/100 s.
 	unsigned rgb_gain;            //!< Its analog gain, 16 = 1x (16-256), 0: 1x.
 	bool hold_frames;             //!< Frames stay owned until pico4_cam_release(); else the next call releases.
+	bool packed;                  //!< Tracking frames keep their rows as they came (pico4_cam_frame::packed); data is not filled.
 	int verbose;                  //!< Highest pico4_cam_log_level that is logged.
 	pico4_cam_log_fn log;         //!< NULL logs to stderr.
 	void *log_user;
@@ -75,6 +77,8 @@ struct pico4_cam_frame
 	const void *meta;          //!< The buffer's first line: the OV7251's metadata (pico4_cam_meta_decode); RGB: the image.
 	const void *data;          //!< First scene row, after the metadata line; valid until the frame is released.
 	size_t size;               //!< stride * lines, from meta.
+	const void *packed;        //!< With pico4_cam_config::packed the first scene row in Y10P (pico4_cam_unpack.h), or NULL.
+	uint32_t packed_stride;    //!< Its bytes per line.
 	unsigned buffer;           //!< Ring index (internal, used by pico4_cam_release()).
 };
 
@@ -275,6 +279,116 @@ pico4_cam_set_consistent(struct pico4_cam_set_check *c,
 	return false;
 }
 
+/*!
+ * Whether one camera's frames carry their own start of frame, from the frames alone. The sensors
+ * centre each exposure on the station's pulse: a long scene exposure between two short LED ones
+ * starts its frame late, by half the difference. A capture queue one buffer behind the hardware
+ * (its interrupt was served more than a frame late once) hands every frame out with the next one's
+ * stamp, which turns that round. The head tracker then sees the past, by 11 to 16 ms: fine at
+ * rest, lost in every fast motion, until the capture starts anew.
+ */
+struct pico4_cam_stamp_check
+{
+	int64_t sof[2];                //!< The two frames before, the older first.
+	struct pico4_cam_meta meta[2]; //!< Theirs.
+	float expected, seen;          //!< Sums of the squared expected lateness, and of its product with the seen one, ms^2.
+	unsigned count;
+	unsigned bad;                  //!< Looks in a row that found the next frames' stamps.
+};
+
+//! Triples of LED, scene and LED frames before an answer: 0.8 s.
+#define PICO4_CAM_STAMP_LOOKS 24
+/*!
+ * Such answers in a row before it counts. A queue that fell behind stays behind until the capture starts
+ * anew; with the controllers in use one answer alone came out wrong every few minutes.
+ */
+#define PICO4_CAM_STAMP_SURE 3
+
+//! Add a camera's next frame; true once, when its frames are found to carry the stamps of the next ones, 2.4 s in a row.
+static inline bool
+pico4_cam_stamp_check_add(struct pico4_cam_stamp_check *c, int64_t sof_ns, const struct pico4_cam_meta *m, int64_t line_ns)
+{
+	int64_t before = c->sof[1] - c->sof[0], after = sof_ns - c->sof[1];
+	bool triple = c->meta[0].phase == PICO4_CAM_PHASE_LEDS && c->meta[1].phase == PICO4_CAM_PHASE_SCENE &&
+	              m->phase == PICO4_CAM_PHASE_LEDS && before > 0 && after > 0 && before + after < 50000000;
+	int lines = 2 * (int)c->meta[1].exposure_lines - (int)c->meta[0].exposure_lines - (int)m->exposure_lines;
+	c->sof[0] = c->sof[1];
+	c->meta[0] = c->meta[1];
+	c->sof[1] = sof_ns;
+	c->meta[1] = *m;
+	float expected = (float)(lines * line_ns) / 2e6f; // ms; short exposures say nothing
+	if (!triple || expected < 0.4f) {
+		return false;
+	}
+	c->expected += expected * expected;
+	c->seen += expected * (float)(before - after) / 1e6f;
+	if (++c->count < PICO4_CAM_STAMP_LOOKS) {
+		return false;
+	}
+	bool next_ones = c->seen < -0.5f * c->expected;
+	c->expected = c->seen = 0;
+	c->count = 0;
+	c->bad = next_ones ? c->bad + 1 : 0;
+	if (c->bad < PICO4_CAM_STAMP_SURE) {
+		return false;
+	}
+	c->bad = 0;
+	return true;
+}
+
+/*!
+ * Whether every tracking camera gets both of the station's exposures, the scene's and the one between
+ * them (the controllers' LEDs or the hands). After a restart of the capture the station sometimes leaves
+ * one camera or two without the second one: half their frames are missing, their frame counters run at
+ * half speed, and no set is ever consistent again.
+ */
+struct pico4_cam_phase_watch
+{
+	int64_t since_ns;                  //!< Start of this look, 0: none.
+	unsigned scene[PICO4_CAM_NUM];     //!< Scene exposures of each slot in it.
+	unsigned between[PICO4_CAM_NUM];   //!< The others.
+};
+
+//! A look's length.
+#define PICO4_CAM_PHASE_LOOK_NS 700000000ll
+
+static inline void
+pico4_cam_phase_watch_reset(struct pico4_cam_phase_watch *w)
+{
+	memset(w, 0, sizeof(*w));
+}
+
+/*!
+ * Count a frame of @p slot. At the end of a look, the first slot whose scene exposures came while the
+ * other cameras got both kinds, else -1. If none got the second kind the station does not make it.
+ */
+static inline int
+pico4_cam_phase_watch_add(struct pico4_cam_phase_watch *w, int slot, bool scene, int64_t now_ns)
+{
+	if (slot < 0 || slot >= PICO4_CAM_NUM) {
+		return -1;
+	}
+	if (w->since_ns == 0) {
+		w->since_ns = now_ns;
+	}
+	(scene ? w->scene : w->between)[slot]++;
+	if (now_ns - w->since_ns < PICO4_CAM_PHASE_LOOK_NS) {
+		return -1;
+	}
+	unsigned best = 0;
+	int without = -1;
+	for (int i = 0; i < PICO4_CAM_NUM; i++) {
+		best = w->between[i] > best ? w->between[i] : best;
+	}
+	for (int i = PICO4_CAM_NUM - 1; i >= 0; i--) {
+		if (w->scene[i] >= 10 && best >= 10 && w->between[i] < best / 4) {
+			without = i;
+		}
+	}
+	pico4_cam_phase_watch_reset(w);
+	return without;
+}
+
 //! Per-slot state for diagnostics.
 struct pico4_cam_slot_info
 {
@@ -337,6 +451,10 @@ pico4_cam_set_rgb_exposure(struct pico4_cam *cam, unsigned lines, unsigned gain)
  */
 int
 pico4_cam_set_rgb_streaming(struct pico4_cam *cam, bool on);
+
+//! The RGB camera was asked for and did not start; the tracking cameras stream without it.
+bool
+pico4_cam_rgb_missing(const struct pico4_cam *cam);
 
 /*!
  * CLOCK_BOOTTIME less CLOCK_MONOTONIC, ns: it grows by the time the system was suspended. The

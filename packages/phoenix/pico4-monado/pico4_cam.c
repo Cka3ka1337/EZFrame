@@ -29,6 +29,7 @@
 #endif
 
 #include "pico4_cam.h"
+#include "pico4_cam_unpack.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -182,6 +183,7 @@ struct v4l_capture
 	struct v4l_cam cams[PICO4_CAM_SLOTS];
 	struct v4l_done done[PICO4_CAM_SLOTS * PICO4_CAM_RING_MAX];
 	int rgb_sensor; //!< The IMX471's subdevice, -1 if none.
+	bool rgb_missing; //!< It did not answer at the start: the tracking cameras stream without it.
 	unsigned done_head, done_count;
 	int64_t qtimer_offset_ns, qtimer_measured_ns;
 };
@@ -380,7 +382,9 @@ v4l_open_cam(struct pico4_cam *c, struct v4l_cam *k, int media, int slot)
 	}
 	struct v4l2_requestbuffers req;
 	memset(&req, 0, sizeof(req));
-	req.count = c->cfg.ring;
+	// The RGB camera's are 8 MB each, taken for as long as the capture runs: two with the hardware,
+	// one being converted, one to spare.
+	req.count = rgb ? PICO4_CAM_RING_MIN : c->cfg.ring;
 	req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	req.memory = V4L2_MEMORY_MMAP;
 	if (ioctl(k->fd, VIDIOC_REQBUFS, &req) < 0) {
@@ -515,7 +519,11 @@ v4l_stream(struct pico4_cam *c, bool on)
 		if (k->enabled && ioctl(k->fd, on ? VIDIOC_STREAMON : VIDIOC_STREAMOFF, &type) < 0) {
 			int r = -errno;
 			LOG_E(c, "slot %d: stream %s: %s", i, on ? "on" : "off", strerror(-r));
-			if (on) {
+			if (on && k->rgb) {
+				// Seen three times in some twenty restarts: no answer on its I2C bus. The head's tracking does not wait for it.
+				k->enabled = false;
+				v->rgb_missing = true;
+			} else if (on) {
 				return r;
 			}
 		}
@@ -543,20 +551,11 @@ v4l_qtimer_offset(void)
 	return offset;
 }
 
+//! The first @p lines of a buffer, the metadata line first, to 16-bit samples.
 static void
-v4l_unpack(const struct v4l_cam *k, struct v4l_buffer *vb)
+v4l_unpack(const struct v4l_cam *k, struct v4l_buffer *vb, unsigned lines)
 {
-	for (unsigned y = 0; y < V4L_LINES; y++) {
-		const uint8_t *in = vb->raw + (size_t)y * k->raw_stride;
-		uint16_t *out = vb->samples + (size_t)y * PICO4_CAM_WIDTH;
-		for (unsigned x = 0; x < PICO4_CAM_WIDTH; x += 4, in += 5, out += 4) {
-			const unsigned low = in[4];
-			out[0] = (uint16_t)((in[0] << 2) | (low & 3));
-			out[1] = (uint16_t)((in[1] << 2) | ((low >> 2) & 3));
-			out[2] = (uint16_t)((in[2] << 2) | ((low >> 4) & 3));
-			out[3] = (uint16_t)((in[3] << 2) | ((low >> 6) & 3));
-		}
-	}
+	pico4_cam_unpack(vb->raw, k->raw_stride, PICO4_CAM_WIDTH, lines, vb->samples, PICO4_CAM_WIDTH);
 }
 
 static void
@@ -566,7 +565,7 @@ v4l_fill_frame(struct pico4_cam *c, int slot, unsigned index, struct pico4_cam_f
 	struct v4l_cam *k = &v->cams[slot];
 	struct v4l_buffer *vb = &k->buffers[index];
 	if (!k->rgb) {
-		v4l_unpack(k, vb);
+		v4l_unpack(k, vb, c->cfg.packed ? 1 : V4L_LINES);
 	}
 	int64_t now = now_ns(CLOCK_MONOTONIC);
 	if (now - v->qtimer_measured_ns >= 1000000000) {
@@ -596,6 +595,10 @@ v4l_fill_frame(struct pico4_cam *c, int slot, unsigned index, struct pico4_cam_f
 	f->stride = V4L_STRIDE;
 	f->meta = vb->samples;
 	f->data = (const uint8_t *)vb->samples + V4L_STRIDE;
+	if (c->cfg.packed) {
+		f->packed = (const uint8_t *)vb->raw + k->raw_stride;
+		f->packed_stride = k->raw_stride;
+	}
 	f->size = (size_t)V4L_STRIDE * V4L_LINES;
 }
 
@@ -809,6 +812,12 @@ pico4_cam_close(struct pico4_cam *c)
 	pico4_cam_stop(c);
 	v4l_close(c->v4l);
 	free(c);
+}
+
+bool
+pico4_cam_rgb_missing(const struct pico4_cam *c)
+{
+	return c->v4l->rgb_missing;
 }
 
 int

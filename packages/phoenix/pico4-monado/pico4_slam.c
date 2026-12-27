@@ -41,6 +41,7 @@
  */
 
 #include "pico4_slam.h"
+#include "pico4_eye.h"
 #include "pico4_slam_feed.h"
 #include "pico4_fusion.h"
 
@@ -49,7 +50,9 @@
 #ifdef XRT_FEATURE_SLAM
 
 #include "pico4_cam.h"
+#include "pico4_cam_unpack.h"
 #include "pico4_ctrack.h"
+#include "pico4_eager.h"
 #include "pico4_passthrough.h"
 #include "pico4_station.h"
 #include "pico4_tcam.h"
@@ -68,6 +71,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/futex.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,6 +88,8 @@ DEBUG_GET_ONCE_BOOL_OPTION(pico4_slam, "PICO4_SLAM", true)
 DEBUG_GET_ONCE_OPTION(pico4_slam_backend, "PICO4_SLAM_BACKEND", "stock")
 //! Test only: restart the camera capture every N seconds, as after a stuck link (0: never).
 DEBUG_GET_ONCE_NUM_OPTION(pico4_capture_restart_test_s, "PICO4_CAPTURE_RESTART_TEST_S", 0)
+//! So many seconds after a start of the capture two cameras lose the exposures between the scene's (a test).
+DEBUG_GET_ONCE_NUM_OPTION(pico4_phase_fault_test_s, "PICO4_PHASE_FAULT_TEST_S", 0)
 /*!
  * Factory cameras (cam0..cam3) given to the tracker, in tracker order. Basalt matches the
  * first camera against the others; all four keep up on the XR2 and see the most.
@@ -166,7 +172,14 @@ DEBUG_GET_ONCE_OPTION(pico4_slam_vio_config, "PICO4_SLAM_VIO_CONFIG", "/usr/shar
 //! Frames of one FSIN pulse start within this window.
 #define GROUP_WINDOW_NS (4 * U_TIME_1MS_IN_NS)
 
-static const struct xrt_vec3 P_BODY_HMD = PICO4_HMD_IN_BODY;
+//! The HMD origin (between the eyes) in the body frame.
+static struct xrt_vec3
+p_body_hmd(void)
+{
+	float p[3];
+	pico4_eye_in_body(p);
+	return (struct xrt_vec3){p[0], p[1], p[2]};
+}
 //! Basalt's world has Z up, OpenXR's Y up: -90 degrees about X.
 static const struct xrt_quat Q_XR_W = {-0.70710678f, 0, 0, 0.70710678f};
 //! The HMD axes (x right, y up, z back) in the body frame (x up, y left, z back).
@@ -186,6 +199,14 @@ struct pico4_slam
 	struct pico4_cam_config cam_config; //!< As opened: the capture restarts with it.
 	//! A restart of the capture asked for by the stall check, done by the camera thread.
 	const char *restart_why;
+	//! Another camera rate for a while (PICO4_CAMERA_RATE_ASK_PATH).
+	struct
+	{
+		int fd;          //!< 0: not open yet.
+		int64_t looked;
+		unsigned usual;  //!< As configured.
+		unsigned next;   //!< For the next start of the capture, 0: no change.
+	} rate;
 	uint64_t capture_restarts;
 	//! The system's sleep (pico4_slam_sleep): asked for, and the camera thread's capture closed for it.
 	bool sleep_wanted, capture_asleep;
@@ -208,10 +229,18 @@ struct pico4_slam
 		uint64_t frame_id[PICO4_TCAM_COUNT];          //!< Each frame's counter (V4L2 sequence).
 		struct pico4_cam_meta meta[PICO4_TCAM_COUNT]; //!< Each frame's metadata.
 	} group;
+	//! Whether each sensor slot's frames carry their own stamps (handle_frame).
+	struct pico4_cam_stamp_check stamps[PICO4_CAM_NUM];
+	//! Whether every camera gets both exposures since the capture's start.
+	struct pico4_cam_phase_watch phases;
+	bool half_rate;          //!< One does not: the capture starts again, sooner than for other reasons.
+	int64_t capture_since_ns;
 	//! What each camera's scene frames did since no set completed (scene_stall).
 	struct
 	{
 		int64_t last_complete_ns, logged_ns;
+		unsigned silent_looks; //!< Looks in a row (scene_stall) with a silent camera beside running ones.
+		bool completed;        //!< A set completed since the capture started.
 		uint64_t frames[PICO4_TCAM_COUNT], late[PICO4_TCAM_COUNT], duplicate[PICO4_TCAM_COUNT];
 		uint64_t sets_started;
 		int64_t sof[PICO4_TCAM_COUNT];
@@ -235,6 +264,20 @@ struct pico4_slam
 		int64_t taken[PICO4_TCAM_COUNT];
 	} leds;
 	uint64_t led_sets, led_sets_dropped;
+
+	//! Hand tracking at the full camera rate (hand_mode_update()).
+	struct
+	{
+		bool on;
+		int ask;                      //!< PICO4_HAND_ASK_PATH, 0 not open yet.
+		int64_t looked, changed;
+		unsigned max_lines;           //!< As asked last.
+		struct pico4_hand_sets *out;  //!< PICO4_HAND_SETS_PATH.
+		struct pico4_cam_assembly assembly;
+		int64_t taken[PICO4_TCAM_COUNT], scene[PICO4_TCAM_COUNT];
+		uint64_t sets, phases[8];
+		unsigned lines[8], gain[8];   //!< The last exposure of each phase, for the log.
+	} hands;
 	int64_t max_spread_ns; //!< Largest spread of exposure middles within a set since the last report.
 
 	//! Frame sets for the tracker, guarded by push_oth's lock.
@@ -283,6 +326,8 @@ struct pico4_slam
 	bool rgb_paused;        //!< Its stream paused at the sensor while nobody shows it.
 	bool rgb_pause_refused; //!< The sensor refused a pause or resume: it streams on.
 	int64_t rgb_wanted_ns;  //!< When the room view last asked for frames.
+	int64_t rgb_silent_ns, rgb_retried_ns; //!< Shown without a new frame since; the last new capture for it.
+	uint64_t rgb_seen;
 	struct pico4_cam_frame rgb_held;
 	unsigned rgb_lines, rgb_gain; //!< Its exposure as last set.
 	uint64_t rgb_frames, rgb_taken, rgb_exposures;
@@ -412,11 +457,11 @@ drop_group(struct pico4_slam *s)
 
 //! Mean of a sparse grid of 10-bit samples.
 static float
-sample_mean(const struct pico4_cam_frame *f)
+sample_mean(const struct pico4_cam_frame *f, const uint16_t *samples, size_t stride)
 {
 	uint64_t sum = 0, n = 0;
 	for (uint32_t y = 8; y < f->height; y += 16) {
-		const uint16_t *line = (const uint16_t *)((const uint8_t *)f->data + (size_t)y * f->stride);
+		const uint16_t *line = samples + (size_t)y * stride;
 		for (uint32_t x = 8; x < f->width; x += 16) {
 			sum += line[x] & 0x3ff;
 			n++;
@@ -710,22 +755,40 @@ stock_attach(struct pico4_slam *s)
 	SLAM_INFO(s, "PICO OS's tracker through pico4-slamd (generation %u)", generation);
 }
 
-//! One scene frame's raw rows into the set being collected in the shared memory.
+//! A frame's scene rows as samples, @p stride samples apart: the frames come packed, and go straight where they are wanted.
 static void
+frame_samples(const struct pico4_cam_frame *f, unsigned rows, uint16_t *out, size_t stride)
+{
+	if (f->packed != NULL) {
+		pico4_cam_unpack(f->packed, f->packed_stride, f->width, rows, out, stride);
+		return;
+	}
+	for (unsigned y = 0; y < rows; y++) {
+		memcpy(out + y * stride, (const uint8_t *)f->data + (size_t)y * f->stride, f->width * sizeof(uint16_t));
+	}
+}
+
+//! One scene frame's raw rows into the set being collected in the shared memory; where they are now, or NULL.
+static const uint16_t *
 stock_copy_frame(struct pico4_slam *s, const struct pico4_cam_frame *f)
 {
 	stock_attach(s);
 	struct pico4_slam_feed *feed = s->feed;
 	int k = s->factory_of_slot[f->slot];
 	if (feed == NULL || k < 0 || f->width != PICO4_SLAM_FEED_W || f->height < PICO4_SLAM_FEED_H) {
-		return;
+		return NULL;
 	}
 	uint64_t w = __atomic_load_n(&feed->sets_written, __ATOMIC_RELAXED);
 	struct pico4_slam_feed_set *set = &feed->sets[w % PICO4_SLAM_FEED_SETS];
-	for (uint32_t y = 0; y < PICO4_SLAM_FEED_H; y++) {
-		memcpy(set->pixels[k] + (size_t)y * PICO4_SLAM_FEED_W, (const uint8_t *)f->data + (size_t)y * f->stride,
-		       PICO4_SLAM_FEED_W * sizeof(uint16_t));
-	}
+	frame_samples(f, PICO4_SLAM_FEED_H, set->pixels[k], PICO4_SLAM_FEED_W);
+	return set->pixels[k];
+}
+
+//! Wakes pico4-slamd, which sleeps on the low half of one of the feed's counts until it moves on.
+static void
+feed_wake(const uint64_t *count)
+{
+	syscall(SYS_futex, count, FUTEX_WAKE, 1, NULL, NULL, 0);
 }
 
 //! Completes the collected set (times and exposures) and hands it to pico4-slamd.
@@ -755,6 +818,7 @@ stock_publish(struct pico4_slam *s)
 	}
 	set->ts_ns = first;
 	__atomic_store_n(&feed->sets_written, w + 1, __ATOMIC_RELEASE);
+	feed_wake(&feed->sets_written);
 	// The forward pair for SteamVR's camera, from the copies just made (bottom left cam3, right cam2).
 	if (pico4_passthrough_streaming(s->passthrough)) {
 		pico4_passthrough_push(s->passthrough, set->pixels[3], set->pixels[2], PICO4_SLAM_FEED_W, first,
@@ -797,8 +861,9 @@ body_head(double T_body_head[16], double down_body[3])
 	for (int i = 0; i < 3; i++) {
 		math_quat_rotate_vec3(&Q_B_H, &axes[i], &col[i]);
 	}
-	const double T[16] = {col[0].x, col[1].x, col[2].x, P_BODY_HMD.x, col[0].y, col[1].y, col[2].y, P_BODY_HMD.y,
-	                      col[0].z, col[1].z, col[2].z, P_BODY_HMD.z, 0,        0,        0,        1};
+	const struct xrt_vec3 eye = p_body_hmd();
+	const double T[16] = {col[0].x, col[1].x, col[2].x, eye.x, col[0].y, col[1].y, col[2].y, eye.y,
+	                      col[0].z, col[1].z, col[2].z, eye.z, 0,        0,        0,        1};
 	memcpy(T_body_head, T, sizeof(T));
 	down_body[0] = -col[1].x;
 	down_body[1] = -col[1].y;
@@ -903,11 +968,16 @@ handle_led_frame(struct pico4_slam *s, const struct pico4_cam_frame *f, const st
 	if (added == PICO4_CAM_SET_LATE || added == PICO4_CAM_SET_DUPLICATE) {
 		return;
 	}
-	uint8_t *out = s->leds.images[k];
-	for (uint32_t y = 0; y < f->height; y++) {
-		const uint16_t *in = (const uint16_t *)((const uint8_t *)f->data + (size_t)y * f->stride);
-		for (uint32_t x = 0; x < f->width; x++) {
-			out[(size_t)y * f->width + x] = (uint8_t)((in[x] & 0x3ff) >> 2);
+	if (f->packed != NULL) {
+		// Packed, those eight bits are bytes of their own.
+		pico4_cam_unpack_high(f->packed, f->packed_stride, 640, 480, s->leds.images[k], 640);
+	} else {
+		for (size_t y = 0; y < 480; y++) {
+			const uint16_t *restrict in = (const uint16_t *)((const uint8_t *)f->data + y * f->stride);
+			uint8_t *restrict out = s->leds.images[k] + y * 640;
+			for (size_t x = 0; x < 640; x++) {
+				out[x] = (uint8_t)((in[x] & 0x3ff) >> 2);
+			}
 		}
 	}
 	s->leds.taken[k] = exposure_middle(sof, meta);
@@ -923,9 +993,142 @@ handle_led_frame(struct pico4_slam *s, const struct pico4_cam_frame *f, const st
 	}
 }
 
+//! Follows the camera rate asked for: a fresh time in its file, looked at four times a second (camera thread).
+static void
+rate_update(struct pico4_slam *s)
+{
+	int64_t now = os_monotonic_get_ns();
+	if (now - s->rate.looked < 250 * (int64_t)U_TIME_1MS_IN_NS) {
+		return;
+	}
+	s->rate.looked = now;
+	unsigned hz = pico4_station_get_camera_hz(s->station);
+	if (s->rate.usual == 0) {
+		s->rate.usual = hz;
+	}
+	if (s->rate.fd <= 0) {
+		s->rate.fd = open(PICO4_CAMERA_RATE_ASK_PATH, O_RDONLY | O_CLOEXEC);
+	}
+	struct pico4_camera_rate_ask a = {0};
+	bool asked = s->rate.fd > 0 && pread(s->rate.fd, &a, sizeof(a), 0) == sizeof(a) && a.time_ns != 0 &&
+	             now - a.time_ns < 3 * (int64_t)U_TIME_1S_IN_NS && (a.hz == 50 || a.hz == 60);
+	unsigned want = asked ? a.hz : s->rate.usual;
+	if (want != hz) {
+		s->rate.next = want;
+		s->restart_why = want == s->rate.usual ? "back to the usual camera rate" : "another camera rate was asked for";
+		s->half_rate = true; // soon, as for a camera at half rate
+	}
+}
+
+//! Follows what hand tracking asks for: a fresh time in its file, looked at ten times a second (camera thread).
+static void
+hand_mode_update(struct pico4_slam *s)
+{
+	int64_t now = os_monotonic_get_ns();
+	if (now - s->hands.looked < 100 * (int64_t)U_TIME_1MS_IN_NS) {
+		return;
+	}
+	s->hands.looked = now;
+	if (s->hands.ask <= 0) {
+		s->hands.ask = open(PICO4_HAND_ASK_PATH, O_RDONLY | O_CLOEXEC);
+	}
+	struct pico4_hand_ask asked = {0};
+	bool want = s->stock && s->hands.ask > 0 && pread(s->hands.ask, &asked, sizeof(asked), 0) == sizeof(asked) &&
+	            asked.time_ns != 0 && now - asked.time_ns < 400 * (int64_t)U_TIME_1MS_IN_NS;
+	unsigned max_lines = !want || asked.max_lines == 0 ? 0 : asked.max_lines < 60 ? 60 : asked.max_lines;
+	if (want && s->hands.out == NULL) {
+		int fd = open(PICO4_HAND_SETS_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+		void *map = MAP_FAILED;
+		if (fd >= 0 && ftruncate(fd, sizeof(struct pico4_hand_sets)) == 0) {
+			map = mmap(NULL, sizeof(struct pico4_hand_sets), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		}
+		if (fd >= 0) {
+			close(fd);
+		}
+		if (map == MAP_FAILED) {
+			want = false;
+		} else {
+			s->hands.out = map;
+			s->hands.out->written = 0;
+			__atomic_store_n(&s->hands.out->magic, PICO4_HAND_SETS_MAGIC, __ATOMIC_RELEASE);
+		}
+	}
+	if (want == s->hands.on && max_lines == s->hands.max_lines) {
+		return;
+	}
+	int r = pico4_station_camera_hand_mode(s->station, want, max_lines);
+	s->hands.max_lines = max_lines;
+	s->stock_ae_seen = UINT64_MAX; // the exposures again, for the new mode
+	if (want == s->hands.on) {
+		return;
+	}
+	SLAM_INFO(s, "hand mode %s (%d); %.1f s in the other: %llu sets for the hands; frames by phase 1: %llu (%u lines gain "
+	          "%u), 2: %llu (%u, %u), 4: %llu (%u, %u)", want ? "on" : "off", r, (now - s->hands.changed) / 1e9,
+	          (unsigned long long)s->hands.sets, (unsigned long long)s->hands.phases[1], s->hands.lines[1],
+	          s->hands.gain[1], (unsigned long long)s->hands.phases[2], s->hands.lines[2], s->hands.gain[2],
+	          (unsigned long long)s->hands.phases[4], s->hands.lines[4], s->hands.gain[4]);
+	memset(s->hands.phases, 0, sizeof(s->hands.phases));
+	s->hands.sets = 0;
+	s->hands.changed = now;
+	s->hands.on = want;
+	pico4_cam_assembly_reset(&s->hands.assembly);
+	pico4_cam_assembly_reset(&s->leds.assembly);
+}
+
+//! A frame of any phase, bright enough to show a hand, into the hands' ring; a full set is published.
+static void
+hand_frame(struct pico4_slam *s, const struct pico4_cam_frame *f, const struct pico4_cam_meta *meta)
+{
+	int k = s->factory_of_slot[f->slot];
+	if (s->hands.out == NULL || k < 0 || f->width != PICO4_SLAM_FEED_W || f->height < PICO4_SLAM_FEED_H ||
+	    meta->exposure_lines < 30) {
+		return;
+	}
+	bool dropped;
+	int64_t sof = frame_sof_ns(s, f);
+	enum pico4_cam_assembly_result added = pico4_cam_assembly_add(&s->hands.assembly, k, pulse_key(sof, meta),
+	                                                              GROUP_WINDOW_NS, PICO4_TCAM_COUNT, &dropped);
+	if (added == PICO4_CAM_SET_LATE || added == PICO4_CAM_SET_DUPLICATE) {
+		return;
+	}
+	uint64_t w = __atomic_load_n(&s->hands.out->written, __ATOMIC_RELAXED);
+	struct pico4_slam_feed_set *set = &s->hands.out->sets[w % PICO4_SLAM_FEED_SETS];
+	frame_samples(f, PICO4_SLAM_FEED_H, set->pixels[k], PICO4_SLAM_FEED_W);
+	set->sof_ns[k] = sof;
+	set->exposure_lines[k] = meta->exposure_lines;
+	set->gain[k] = meta->gain;
+	set->frame_id[k] = f->frame_id;
+	s->hands.taken[k] = exposure_middle(sof, meta);
+	if (added == PICO4_CAM_SET_COMPLETE) {
+		int64_t first = s->hands.taken[0];
+		for (int i = 1; i < PICO4_TCAM_COUNT; i++) {
+			first = s->hands.taken[i] < first ? s->hands.taken[i] : first;
+		}
+		set->ts_ns = first;
+		__atomic_store_n(&s->hands.out->written, w + 1, __ATOMIC_RELEASE);
+		s->hands.sets++;
+		pico4_cam_assembly_reset(&s->hands.assembly);
+	}
+}
+
+//! The counts start anew: after each look, and with each complete set, so that a look sees a silent camera at once.
+static void
+stall_reset(struct pico4_slam *s)
+{
+	memset(s->stall.frames, 0, sizeof(s->stall.frames));
+	memset(s->stall.late, 0, sizeof(s->stall.late));
+	memset(s->stall.duplicate, 0, sizeof(s->stall.duplicate));
+	s->stall.sets_started = 0;
+}
+
+//! Ten scene pulses without a complete set: the auto exposure has pulled one camera away from the others.
+#define STALL_NS (350 * (int64_t)U_TIME_1MS_IN_NS)
+
 /*!
- * No scene set completed for a second while scene frames arrive: what each camera's frames did
- * (camera thread). Logged once a second while it lasts.
+ * No scene set completed for STALL_NS while scene frames arrive: what each camera's frames did
+ * (camera thread). Looked at, and logged, once per STALL_NS while it lasts. One exposure for all
+ * cameras is the cure when all deliver; a camera silent for two looks in a row (0.7 s; a second
+ * after the capture started, whose cameras do not come up together) has the capture restarted.
  */
 static void
 scene_stall(struct pico4_slam *s)
@@ -934,9 +1137,10 @@ scene_stall(struct pico4_slam *s)
 	if (s->stall.last_complete_ns == 0) {
 		s->stall.last_complete_ns = now;
 	}
-	if (now - s->stall.last_complete_ns < U_TIME_1S_IN_NS || now - s->stall.logged_ns < U_TIME_1S_IN_NS) {
+	if (now - s->stall.last_complete_ns < STALL_NS || now - s->stall.logged_ns < STALL_NS) {
 		return;
 	}
+	s->stall.silent_looks = now - s->stall.logged_ns < 2 * STALL_NS ? s->stall.silent_looks : 0;
 	s->stall.logged_ns = now;
 	int64_t first = INT64_MAX;
 	for (int i = 0; i < s->cam_count; i++) {
@@ -959,9 +1163,13 @@ scene_stall(struct pico4_slam *s)
 		silent = silent || s->stall.frames[i] == 0;
 		some = some || s->stall.frames[i] != 0;
 	}
+	s->stall.silent_looks = silent && some ? s->stall.silent_looks + 1 : 0;
 	if (silent && some) {
 		// One camera's stream stuck while the others run.
-		s->restart_why = "a camera delivers no frames";
+		if (s->stall.silent_looks >= 2 &&
+		    (s->stall.completed || now - s->stall.last_complete_ns >= U_TIME_1S_IN_NS)) {
+			s->restart_why = "a camera delivers no frames";
+		}
 	} else if (now - s->stall.last_complete_ns >= (int64_t)3 * U_TIME_1S_IN_NS) {
 		s->restart_why = "no complete scene set for 3 s";
 	} else if (stock_ae_active(s)) {
@@ -989,10 +1197,7 @@ scene_stall(struct pico4_slam *s)
 			SLAM_WARN(s, "one exposure for all cameras: %u lines gain %u", lines[n_cams / 2], gains[n_cams / 2]);
 		}
 	}
-	memset(s->stall.frames, 0, sizeof(s->stall.frames));
-	memset(s->stall.late, 0, sizeof(s->stall.late));
-	memset(s->stall.duplicate, 0, sizeof(s->stall.duplicate));
-	s->stall.sets_started = 0;
+	stall_reset(s);
 }
 
 /*!
@@ -1032,10 +1237,23 @@ rgb_service(struct pico4_slam *s)
 	}
 	// The sensor streams only while the room view shows it, and 5 s on after that.
 	int64_t now = os_monotonic_get_ns();
-	if (pico4_passthrough_streaming(s->passthrough)) {
+	if (pico4_passthrough_rgb_wanted(s->passthrough)) {
 		s->rgb_wanted_ns = now;
 	}
 	bool want = now - s->rgb_wanted_ns < (int64_t)5 * U_TIME_1S_IN_NS;
+	// Shown but silent: it did not answer at the capture's start, or stopped since. Only a new capture brings it back.
+	if (s->rgb_wanted_ns != now || s->rgb_frames != s->rgb_seen) {
+		s->rgb_seen = s->rgb_frames;
+		s->rgb_silent_ns = now;
+	} else if (s->cam != NULL && now - s->rgb_silent_ns > 1500 * (int64_t)U_TIME_1MS_IN_NS &&
+	           now - s->rgb_retried_ns > 20 * (int64_t)U_TIME_1S_IN_NS) {
+		s->rgb_retried_ns = now;
+		s->restart_why = pico4_cam_rgb_missing(s->cam) ? "the RGB camera had not started and is needed now"
+		                                              : "the RGB camera is shown and gives no frames";
+	}
+	if (s->cam != NULL && pico4_cam_rgb_missing(s->cam)) {
+		return;
+	}
 	if (s->cam != NULL && want == s->rgb_paused && !s->rgb_pause_refused) {
 		int r = pico4_cam_set_rgb_streaming(s->cam, want);
 		if (r == 0) {
@@ -1081,8 +1299,33 @@ handle_frame(struct pico4_slam *s, const struct pico4_cam_frame *f)
 		s->frames_bad++;
 		return;
 	}
+	// A queue falls behind when the capture starts, not later: past that the check only found faults that were not there, and
+	// each cost the head a second of tracking in the middle of a game.
+	if (f->slot < PICO4_CAM_NUM && os_monotonic_get_ns() - s->capture_since_ns < 15 * (int64_t)U_TIME_1S_IN_NS &&
+	    pico4_cam_stamp_check_add(&s->stamps[f->slot], f->sof_monotonic_ns, &meta, LINE_NS)) {
+		SLAM_WARN(s, "slot %d hands out each frame with the next one's time", f->slot);
+		s->restart_why = "frames a buffer behind their times";
+	}
+	int64_t fault_s = debug_get_num_option_pico4_phase_fault_test_s();
+	if (fault_s > 0 && meta.phase != PICO4_CAM_PHASE_SCENE && (f->slot == 0 || f->slot == 2) &&
+	    os_monotonic_get_ns() - s->capture_since_ns > fault_s * (int64_t)U_TIME_1S_IN_NS) {
+		return;
+	}
+	// Starting the station's sync alone again leaves the cameras silent (measured): the whole capture then.
+	if (pico4_cam_phase_watch_add(&s->phases, f->slot, meta.phase == PICO4_CAM_PHASE_SCENE, os_monotonic_get_ns()) >= 0) {
+		s->restart_why = "a camera gets no exposures between the scene's";
+		s->half_rate = true;
+	}
+	rate_update(s);
+	hand_mode_update(s);
+	s->hands.phases[meta.phase & 7]++;
+	s->hands.lines[meta.phase & 7] = meta.exposure_lines;
+	s->hands.gain[meta.phase & 7] = meta.gain;
+	if (s->hands.on) {
+		hand_frame(s, f, &meta);
+	}
 	if (meta.phase != PICO4_CAM_PHASE_SCENE) {
-		if (meta.phase == PICO4_CAM_PHASE_LEDS) {
+		if (meta.phase == PICO4_CAM_PHASE_LEDS && meta.exposure_lines <= 2 * PICO4_STATION_LED_MAX_LINES) {
 			s->frames_leds++;
 			handle_led_frame(s, f, &meta);
 		} else {
@@ -1095,6 +1338,13 @@ handle_frame(struct pico4_slam *s, const struct pico4_cam_frame *f)
 		return;
 	}
 	int64_t ts = frame_sof_ns(s, f);
+	if (s->hands.on && index < PICO4_TCAM_COUNT) {
+		// Should the hand mode mark every frame a scene's: the head tracker keeps its own rate.
+		if (ts - s->hands.scene[index] < 25 * (int64_t)U_TIME_1MS_IN_NS && ts > s->hands.scene[index]) {
+			return;
+		}
+		s->hands.scene[index] = ts;
+	}
 	s->stall.frames[index]++;
 	s->stall.sof[index] = ts;
 	s->stall.meta[index] = meta;
@@ -1115,14 +1365,21 @@ handle_frame(struct pico4_slam *s, const struct pico4_cam_frame *f)
 		scene_stall(s);
 		return;
 	}
-	if (s->stock) {
-		stock_copy_frame(s, f);
-	} else {
+	const uint16_t *samples = s->stock ? stock_copy_frame(s, f) : NULL;
+	size_t samples_stride = PICO4_SLAM_FEED_W;
+	if (samples == NULL) { // in the frame's own buffer, for Basalt and until pico4-slamd's memory is there
+		if (f->packed != NULL) {
+			frame_samples(f, f->height, (uint16_t *)(uintptr_t)f->data, f->stride / sizeof(uint16_t));
+		}
+		samples = (const uint16_t *)f->data;
+		samples_stride = f->stride / sizeof(uint16_t);
+	}
+	if (!s->stock) {
 		s->group.frames[index] = convert(s, f, s->rotated[index]);
 	}
 	s->group.taken[index] = exposure_middle(ts, &meta);
 	s->group.sof[index] = ts;
-	s->group.signal[index] = sample_mean(f) - BLACK_LEVEL;
+	s->group.signal[index] = sample_mean(f, samples, samples_stride) - BLACK_LEVEL;
 	s->group.frame_id[index] = f->frame_id;
 	s->group.meta[index] = meta;
 	if (index == 0) {
@@ -1137,13 +1394,21 @@ handle_frame(struct pico4_slam *s, const struct pico4_cam_frame *f)
 	}
 	if (added == PICO4_CAM_SET_COMPLETE) {
 		s->stall.last_complete_ns = os_monotonic_get_ns();
+		s->stall.completed = true;
+		stall_reset(s);
 		// Four frames of one exposure pulse, or none: a mixed set would give Basalt two scenes.
 		bool stock_ae = s->stock && stock_ae_active(s);
 		if (stock_ae != s->stock_ae_logged) {
 			SLAM_INFO(s, "auto exposure: %s", stock_ae ? "PICO OS's, through pico4-slamd" : "the driver's");
 			s->stock_ae_logged = stock_ae;
 		}
-		s->identity.per_camera_exposure = stock_ae;
+		/*
+		 * PICO OS's tracker takes an exposure per camera at any time. Asking for one exposure while it does not
+		 * run its auto exposure locked both up after it restarted: the cameras kept its last, different exposures,
+		 * every set was dropped before the driver's auto exposure could even them, and without sets the tracker
+		 * never came back.
+		 */
+		s->identity.per_camera_exposure = s->stock;
 		char why[160];
 		bool consistent = pico4_cam_set_consistent(&s->identity, s->group.frame_id, s->group.meta, s->cam_count,
 		                                           why, sizeof(why));
@@ -1329,6 +1594,12 @@ start_capture(struct pico4_slam *s)
 	}
 	pico4_station_camera_set_exposure(s->station, s->exposure_lines, s->exposure_gain);
 	s->stall.last_complete_ns = os_monotonic_get_ns();
+	s->stall.completed = false;
+	s->stall.silent_looks = 0;
+	memset(s->stamps, 0, sizeof(s->stamps));
+	pico4_cam_phase_watch_reset(&s->phases);
+	s->half_rate = false;
+	s->capture_since_ns = os_monotonic_get_ns();
 	return true;
 }
 
@@ -1339,6 +1610,14 @@ restart_capture(struct pico4_slam *s, const char *why)
 	s->capture_restarts++;
 	SLAM_WARN(s, "Restarting the camera capture (%llu so far): %s", (unsigned long long)s->capture_restarts, why);
 	stop_capture(s);
+	if (s->rate.next != 0) {
+		int r = pico4_station_change_camera_hz(s->station, s->rate.next);
+		if (r < 0) {
+			SLAM_WARN(s, "The controller radio's reset for %u Hz: %s; once more", s->rate.next, strerror(-r));
+			pico4_station_reset(s->station);
+		}
+		s->rate.next = 0;
+	}
 	return start_capture(s);
 }
 
@@ -1353,6 +1632,7 @@ camera_thread(void *ptr)
 	int64_t tracking_frame_ns = os_monotonic_get_ns();
 
 	os_thread_helper_name(&s->oth, "PICO 4 cameras");
+	pico4_thread_eager();
 	os_thread_helper_lock(&s->oth);
 	while (os_thread_helper_is_running_locked(&s->oth)) {
 		os_thread_helper_unlock(&s->oth);
@@ -1420,7 +1700,9 @@ camera_thread(void *ptr)
 		} else if (restarted_ns == 0) {
 			restarted_ns = now; // the test's first restart one period after the start
 		}
-		if (why != NULL && now - restarted_ns >= (int64_t)5 * U_TIME_1S_IN_NS) {
+		// Without the exposures between there is no head position at all: that does not wait so long.
+		int64_t pause_ns = s->half_rate ? 1500 * (int64_t)U_TIME_1MS_IN_NS : 5 * (int64_t)U_TIME_1S_IN_NS;
+		if (why != NULL && now - restarted_ns >= pause_ns) {
 			s->restart_why = NULL;
 			restarted_ns = now;
 			timeouts = 0;
@@ -1553,6 +1835,7 @@ cameras:
 	int r;
 	struct pico4_cam_config cc;
 	pico4_cam_config_init(&cc);
+	cc.packed = true; // the frames' readers here unpack them where they need them, once
 	cc.verbose = log_level <= U_LOGGING_DEBUG ? PICO4_CAM_LOG_INFO : PICO4_CAM_LOG_ERROR;
 	cc.log = cam_log;
 	cc.log_user = s;
@@ -1680,6 +1963,7 @@ pico4_slam_push_imu(
 			memcpy(e->accel, accel, sizeof(e->accel));
 			e->temperature = temperature_c;
 			__atomic_store_n(&feed->imu_written, w + 1, __ATOMIC_RELEASE);
+			feed_wake(&feed->imu_written);
 			s->stock_imu++;
 		}
 		__atomic_store_n(&s->last_imu_ns, timestamp_ns, __ATOMIC_RELAXED);
@@ -1949,10 +2233,11 @@ stock_to_openxr(const struct pico4_slam_feed_pose *p, int64_t dt_ns, struct xrt_
 	struct xrt_quat t, q;
 	math_quat_rotate(&q_h_b, &q_s, &t);
 	math_quat_rotate(&t, &Q_B_H, &q);
-	struct xrt_vec3 lever, hmd_s, rate_s, hmd, vel, rate;
-	math_quat_rotate_vec3(&q_s, &P_BODY_HMD, &lever);
-	hmd_s = (struct xrt_vec3){pos_s.x + lever.x, pos_s.y + lever.y, pos_s.z + lever.z};
-	math_quat_rotate_vec3(&q_h_b, &hmd_s, &hmd);
+	struct xrt_vec3 lever_s, lever, rate_s, hmd, vel, rate;
+	const struct xrt_vec3 eye = p_body_hmd();
+	math_quat_rotate_vec3(&q_s, &eye, &lever_s);
+	math_quat_rotate_vec3(&q_h_b, &lever_s, &lever);
+	math_quat_rotate_vec3(&q_h_b, &pos_s, &hmd); // the IMU's; the lever comes on after the prediction
 	math_quat_rotate_vec3(&q_h_b, &vel_s, &vel);
 	math_quat_rotate_vec3(&q_s, &rate_b, &rate_s);
 	math_quat_rotate_vec3(&q_h_b, &rate_s, &rate);
@@ -1968,11 +2253,22 @@ stock_to_openxr(const struct pico4_slam_feed_pose *p, int64_t dt_ns, struct xrt_
 			struct xrt_quat dq = {rate.x * k, rate.y * k, rate.z * k, cosf(half)};
 			struct xrt_quat before = q;
 			math_quat_rotate(&dq, &before, &q); // world rates turn from the left
+			// The eyes swing around the IMU with the turn: a nod moves them up and down.
+			struct xrt_vec3 turned;
+			math_quat_rotate_vec3(&dq, &lever, &turned);
+			lever = turned;
 		}
 		hmd.x += vel.x * dt;
 		hmd.y += vel.y * dt;
 		hmd.z += vel.z * dt;
 	}
+	hmd.x += lever.x;
+	hmd.y += lever.y;
+	hmd.z += lever.z;
+	// The eyes' own velocity, which SteamVR extrapolates with: the IMU's and the swing (rate x lever).
+	vel.x += rate.y * lever.z - rate.z * lever.y;
+	vel.y += rate.z * lever.x - rate.x * lever.z;
+	vel.z += rate.x * lever.y - rate.y * lever.x;
 	math_quat_normalize(&q);
 	out->pose.orientation = q;
 	out->pose.position = hmd;
@@ -2027,7 +2323,8 @@ pico4_slam_get_head_pose(struct pico4_slam *s, int64_t at_ns, struct xrt_space_r
 	math_quat_rotate(&q, &Q_B_H, &out->pose.orientation);
 	math_quat_normalize(&out->pose.orientation);
 
-	math_quat_rotate_vec3(&rel.pose.orientation, &P_BODY_HMD, &offset);
+	const struct xrt_vec3 eye = p_body_hmd();
+	math_quat_rotate_vec3(&rel.pose.orientation, &eye, &offset);
 	p = (struct xrt_vec3){rel.pose.position.x + offset.x, rel.pose.position.y + offset.y,
 	                      rel.pose.position.z + offset.z};
 	math_quat_rotate_vec3(&Q_XR_W, &p, &out->pose.position);

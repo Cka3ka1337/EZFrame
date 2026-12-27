@@ -54,11 +54,18 @@
 #define STATION_POWER "/sys/devices/platform/station-power/state"
 #define SPIDEV_QUEUE 8         //!< Frames that came back with commands, kept for the next read.
 #define SPIDEV_POLL_US 2000    //!< How often the spidev is asked for the station's next frame.
+/*!
+ * And how often when no command waits for its answer: the station has a connect, a still mode or an
+ * acknowledgement to tell then, a few a second, and what waits is all taken at the first look. Every
+ * look wakes the thread, the bus and its interrupt.
+ */
+#define SPIDEV_IDLE_US 8000
 
 #define CAMERA_INIT 0x01
 #define CAMERA_STREAM 0x02
 #define CAMERA_SET_PARA 0x03 //!< Exposure and gain; 28-byte payload.
 #define CAMERA_SET_PARA_LEN 28
+#define CAMERA_HAND_MODE 0x09 //!< PICO OS's StationService::SetHandMode: payload [09, on].
 //! Camera op 05: the modules' OTP ids (StationService::GetCameraOTPInfo, mode 0: sub-ops 01, 02).
 #define CAMERA_OTP 0x05
 #define CAMERA_OTP_READ 0x01
@@ -92,6 +99,8 @@ struct pico4_station
 	unsigned para_index;
 	//! Connection state per hand (index hand - 1).
 	struct pico4_station_controller controllers[2];
+	bool hand_mode;    //!< pico4_station_camera_hand_mode()'s last.
+	unsigned hand_lines; //!< Its longest exposure, 0: the scene's.
 	char *paired_path; //!< The record of the paired hands, NULL for none.
 	/*!
 	 * Still mode per hand, as the stock service keeps it: the state (0 not still, 1 counting,
@@ -146,6 +155,9 @@ allowed(uint8_t cmd, const uint8_t *p, size_t n)
 		}
 		if (n == CAMERA_SET_PARA_LEN && p[0] == CAMERA_SET_PARA) {
 			return true;
+		}
+		if (n == 2 && p[0] == CAMERA_HAND_MODE) {
+			return p[1] <= 1;
 		}
 		if (n == 2 && p[0] == CAMERA_OTP) {
 			return p[1] == CAMERA_OTP_READ || p[1] == CAMERA_OTP_RESULT; // never sub-op 03 or others
@@ -537,6 +549,12 @@ pico4_station_set_camera_hz(struct pico4_station *st, unsigned hz)
 	st->camera_hz = hz == 60 ? 60 : 50;
 }
 
+unsigned
+pico4_station_get_camera_hz(const struct pico4_station *st)
+{
+	return st->camera_hz;
+}
+
 int
 pico4_station_open(struct pico4_station **out, const char *device)
 {
@@ -662,6 +680,16 @@ pico4_station_reset(struct pico4_station *st)
 }
 
 int
+pico4_station_change_camera_hz(struct pico4_station *st, unsigned hz)
+{
+	pthread_mutex_lock(&st->lock);
+	st->camera_hz = hz == 60 ? 60 : 50;
+	int r = reset_locked(st);
+	pthread_mutex_unlock(&st->lock);
+	return r;
+}
+
+int
 pico4_station_poll(struct pico4_station *st, int timeout_ms)
 {
 	int64_t end = now_ms() + timeout_ms;
@@ -677,7 +705,7 @@ pico4_station_poll(struct pico4_station *st, int timeout_ms)
 		}
 		n += r;
 		if (r == 0) {
-			usleep(SPIDEV_POLL_US);
+			usleep(SPIDEV_IDLE_US);
 		}
 	} while (now_ms() < end);
 	return n;
@@ -757,7 +785,37 @@ send_camera_para(struct pico4_station *st,
 		p[13] = (uint8_t)(PICO4_STATION_PARA_SYNC_OTHER & 0xff);
 		p[14] = (uint8_t)(PICO4_STATION_PARA_SYNC_OTHER >> 8);
 	}
+	if (st->hand_mode) {
+		// The frames between belong to the hands: the scene's exposures, shortened against motion blur
+		// (10 ms smear a waving hand over 2 cm) as far as asked, with the gain raised for it.
+		for (int i = 0; i < 4; i++) {
+			unsigned lines = scene[i].lines, gain = scene[i].gain;
+			if (st->hand_lines != 0 && lines > st->hand_lines) {
+				gain = gain * lines / st->hand_lines;
+				gain = gain > PICO4_STATION_HAND_MAX_GAIN ? PICO4_STATION_HAND_MAX_GAIN : gain;
+				lines = st->hand_lines;
+			}
+			p[16 + 3 * i] = (uint8_t)(lines & 0xff);
+			p[17 + 3 * i] = (uint8_t)(lines >> 8);
+			p[18 + 3 * i] = (uint8_t)gain;
+		}
+	}
 	int r = send_cmd(st, PICO4_STATION_CMD_CAMERA, p, sizeof(p));
+	pthread_mutex_unlock(&st->lock);
+	return r;
+}
+
+int
+pico4_station_camera_hand_mode(struct pico4_station *st, bool on, unsigned max_lines)
+{
+	const uint8_t p[2] = {CAMERA_HAND_MODE, on ? 1 : 0};
+	pthread_mutex_lock(&st->lock);
+	st->hand_lines = max_lines;
+	int r = 0;
+	if (st->hand_mode != on) {
+		st->hand_mode = on;
+		r = send_cmd(st, PICO4_STATION_CMD_CAMERA, p, sizeof(p)); // its reply is not waited for: this is the camera thread
+	}
 	pthread_mutex_unlock(&st->lock);
 	return r;
 }
