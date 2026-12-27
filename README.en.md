@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.svg" width="100%" alt="EZFrame: SteamOS and SteamVR on the PICO 4">
+  <img src="docs/images/banner.en.svg" width="100%" alt="EZFrame: SteamOS and SteamVR on the PICO 4">
 </p>
 
 <p align="center"><a href="README.md">Русский</a> · <a href="docs/build.md">Building (Russian)</a> · <a href="docs/changes.md">All changes (Russian)</a></p>
