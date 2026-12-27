@@ -1,0 +1,18 @@
+scsi: ufs: say once that the write booster has no space
+
+A device whose write booster buffer is given up to user data gets asked again every
+few seconds, and filled the kernel log with this line.
+---
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index 77bdd5fb8..ca480a443 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -6413,7 +6413,7 @@ static bool ufshcd_wb_curr_buff_threshold_check(struct ufs_hba *hba,
+ 	}
+ 
+ 	if (!cur_buf) {
+-		dev_info(hba->dev, "dCurWBBuf: %d WB disabled until free-space is available\n",
++		dev_info_once(hba->dev, "dCurWBBuf: %d WB disabled until free-space is available\n",
+ 			 cur_buf);
+ 		return false;
+ 	}

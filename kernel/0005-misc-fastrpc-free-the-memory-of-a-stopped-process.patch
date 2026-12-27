@@ -1,0 +1,65 @@
+misc: fastrpc: free the memory of a stopped process
+
+A signal that ended a thread's wait for a call moved all the memory its process had
+mapped on the DSP to a list of the channel's, which is freed when the DSP goes away.
+That is meant for the audio daemon, whose process on the DSP goes on without it. It
+also met every process with a DSP process of its own: the PICO 4's head tracker, a
+thread of which always waits for the DSP, lost 38 MB each time it was stopped, until
+the next boot. Leave the memory with the file, and give it to the channel only at
+the file's release, if the DSP's process may still be there.
+---
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 0338cb0f2..174d3984e 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -308,6 +308,7 @@ struct fastrpc_user {
+ 	int client_id;
+ 	int pd;
+ 	bool is_secure_dev;
++	bool interrupted; /* a signal ended the wait for a call: the DSP may still be in it */
+ 	/* Lock for lists */
+ 	spinlock_t lock;
+ 	/* lock for allocations */
+@@ -1280,8 +1281,6 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
+ 				   struct fastrpc_invoke_args *args)
+ {
+ 	struct fastrpc_invoke_ctx *ctx = NULL;
+-	struct fastrpc_buf *buf, *b;
+-
+ 	int err = 0;
+ 
+ 	if (!fl->sctx)
+@@ -1354,10 +1353,7 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
+ 	if (err == -ERESTARTSYS) {
+ 		spin_lock(&fl->lock);
+ 		ctx->interrupted = true;
+-		list_for_each_entry_safe(buf, b, &fl->mmaps, node) {
+-			list_del(&buf->node);
+-			list_add_tail(&buf->node, &fl->cctx->invoke_interrupted_mmaps);
+-		}
++		fl->interrupted = true;
+ 		spin_unlock(&fl->lock);
+ 	}
+ 
+@@ -1678,11 +1674,20 @@ static int fastrpc_device_release(struct inode *inode, struct file *file)
+ 	struct fastrpc_invoke_ctx *ctx, *n;
+ 	unsigned long flags;
+ 	LIST_HEAD(pending);
++	int err;
+ 
+-	fastrpc_release_current_dsp_process(fl);
++	err = fastrpc_release_current_dsp_process(fl);
+ 
++	/*
++	 * After an interrupted call the DSP may still use the memory it was given, unless its process
++	 * was this file's own (it has init memory) and is gone now. What an audio or sensor process
++	 * got, which outlives this file, stays with the channel. Kept for every interrupted call, that
++	 * memory was lost each time a program was stopped with one of its threads waiting for the DSP.
++	 */
+ 	spin_lock_irqsave(&cctx->lock, flags);
+ 	list_del(&fl->user);
++	if (fl->interrupted && (err || !fl->init_mem))
++		list_splice_tail_init(&fl->mmaps, &cctx->invoke_interrupted_mmaps);
+ 	spin_unlock_irqrestore(&cctx->lock, flags);
+ 
+ 	/*

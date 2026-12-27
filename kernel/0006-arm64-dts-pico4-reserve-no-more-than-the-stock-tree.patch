@@ -1,0 +1,51 @@
+arm64: dts: qcom: pico4: reserve no more memory than the stock tree
+
+155 MiB were kept from the system that the stock kernel uses as ordinary memory, or
+that only the bootloader's splash needs: a secure heap of the compute DSP that no driver
+here gives to it (70 MiB), the end of mainline's TrustZone region (28 MiB), the camera
+firmware's region (5 MiB) and the splash (52 MiB). The heap and the splash did not change
+while filled with a pattern, with the head tracker, sound, the see-through and a suspend.
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts b/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts
+index e216127bd..f0bbd6b8d 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-pico4-phoenix.dts
+@@ -99,18 +99,11 @@ spss_region: memory@8c900000 {
+ 			no-map;
+ 		};
+ 
+-		/* Kept reserved like mainline's cdsp_secure_heap, moved behind the stock spss region. */
+-		cdsp_secure_region: memory@8ca00000 {
+-			reg = <0x0 0x8ca00000 0x0 0x4600000>;
+-			no-map;
+-		};
+-
+-		/* The ABL's boot splash, still scanned out when the kernel starts. */
+-		cont_splash_region: memory@9c000000 {
+-			reg = <0x0 0x9c000000 0x0 0x3400000>;
+-			no-map;
+-		};
+-
++		/*
++		 * The ABL's boot splash at 0x9c000000 (52 MiB) is not reserved: the display still reads
++		 * it when the kernel starts, but with the panels switched off (panel_enable_off), until
++		 * mdss's reset.
++		 */
+ 		dfps_data_region: memory@9f400000 {
+ 			reg = <0x0 0x9f400000 0x0 0x40000>;
+ 			no-map;
+@@ -131,7 +124,14 @@ adsp_rpc_heap: adsp-rpc-heap {
+ };
+ 
+ /delete-node/ &spss_mem;
++/* Ordinary memory in the stock tree: no driver hands the one to the DSP or loads the other. */
+ /delete-node/ &cdsp_secure_heap;
++/delete-node/ &camera_mem;
++
++/* What TrustZone has on this device; mainline's region is 28 MiB longer. */
++&removed_mem {
++	reg = <0x0 0x80b00000 0x0 0x3700000>;
++};
+ 
+ /* The stock tree's adsp carve-out is 40 MiB (mainline: 29 MiB). */
+ &adsp_mem {

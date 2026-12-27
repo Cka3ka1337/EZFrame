@@ -1,0 +1,26 @@
+usb: dwc3: gadget: leave the Erratic Error event off
+
+The gadget driver ignores the event. On the PICO 4 (SM8250) with nothing in the
+port the controller raises it 229 times a second, each an interrupt and a wake
+of its thread: 1 to 1.5 % of all the headset's work while streaming.
+---
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index 1082e9c9a..51618a718 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -2842,10 +2842,13 @@ static void dwc3_gadget_enable_irq(struct dwc3 *dwc)
+ {
+ 	u32			reg;
+ 
+-	/* Enable all but Start and End of Frame IRQs */
++	/*
++	 * Enable all but Start and End of Frame IRQs, and the Erratic Error:
++	 * nothing is done about it, and without a cable the controller may
++	 * report one every few milliseconds for as long as it runs.
++	 */
+ 	reg = (DWC3_DEVTEN_EVNTOVERFLOWEN |
+ 			DWC3_DEVTEN_CMDCMPLTEN |
+-			DWC3_DEVTEN_ERRTICERREN |
+ 			DWC3_DEVTEN_WKUPEVTEN |
+ 			DWC3_DEVTEN_CONNECTDONEEN |
+ 			DWC3_DEVTEN_USBRSTEN |

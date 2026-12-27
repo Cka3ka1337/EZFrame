@@ -1,0 +1,388 @@
+media: qcom: camss: vfe-480: hand out the buffer the hardware finished
+
+One interrupt served more than a frame late stands for two frames. The driver took it
+for one, and from then on, until the stream was stopped, every buffer of that write
+master went out one frame late with the next frame's time stamp. On the PICO 4 (SM8250)
+all four tracking cameras interrupt CPU 0, so one long stretch with interrupts off put
+all of them a frame behind the IMU (at 60 Hz, 14 to 19 ms: the cameras' two exposures
+make the frames start unevenly): head tracking stayed fine at rest and in slow motion
+and got lost in fast motion, until a reboot.
+
+Take the finished buffer from the write master's address status, as the VFE 880 code
+does, and the frame's start from the CSID in the same look, or the previous start of
+frame once the next frame has begun. A buffer the hardware wrote over goes back as an
+error, and one that matches neither of the queue's is reported when that repeats.
+---
+diff --git a/drivers/media/platform/qcom/camss/camss-csid-gen2.c b/drivers/media/platform/qcom/camss/camss-csid-gen2.c
+index f079017bd..cbaa2d218 100644
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen2.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen2.c
+@@ -116,6 +116,10 @@
+ 						+ 0x100 * (rdi))
+ #define CSID_RDI_TIMESTAMP_CURR1_SOF(rdi)	((csid_is_lite(csid) ? 0x294 : 0x394)\
+ 						+ 0x100 * (rdi))
++#define CSID_RDI_TIMESTAMP_PREV0_SOF(rdi)	((csid_is_lite(csid) ? 0x298 : 0x398)\
++						+ 0x100 * (rdi))
++#define CSID_RDI_TIMESTAMP_CURR0_EOF(rdi)	((csid_is_lite(csid) ? 0x2a0 : 0x3a0)\
++						+ 0x100 * (rdi))
+ 
+ #define CSID_RDI_RPP_PIX_DROP_PATTERN(rdi)		((csid_is_lite(csid) ? 0x224 : 0x324)\
+ 							+ 0x100 * (rdi))
+@@ -444,6 +448,13 @@ static u64 csid_sof_ticks(struct csid_device *csid, u8 rdi)
+ 	return (u64)hi << 32 | lo;
+ }
+ 
++static void csid_frame_ticks(struct csid_device *csid, u8 rdi, struct csid_frame_ticks *ticks)
++{
++	ticks->prev_sof = readl_relaxed(csid->base + CSID_RDI_TIMESTAMP_PREV0_SOF(rdi));
++	ticks->sof = readl_relaxed(csid->base + CSID_RDI_TIMESTAMP_CURR0_SOF(rdi));
++	ticks->eof = readl_relaxed(csid->base + CSID_RDI_TIMESTAMP_CURR0_EOF(rdi));
++}
++
+ const struct csid_hw_ops csid_ops_gen2 = {
+ 	.configure_stream = csid_configure_stream,
+ 	.configure_testgen_pattern = csid_configure_testgen_pattern,
+@@ -451,6 +462,7 @@ const struct csid_hw_ops csid_ops_gen2 = {
+ 	.isr = csid_isr,
+ 	.reset = csid_reset,
+ 	.sof_ticks = csid_sof_ticks,
++	.frame_ticks = csid_frame_ticks,
+ 	.src_pad_code = csid_src_pad_code,
+ 	.subdev_init = csid_subdev_init,
+ };
+diff --git a/drivers/media/platform/qcom/camss/camss-csid.h b/drivers/media/platform/qcom/camss/camss-csid.h
+index d6a1834b1..e535cf92b 100644
+--- a/drivers/media/platform/qcom/camss/camss-csid.h
++++ b/drivers/media/platform/qcom/camss/camss-csid.h
+@@ -94,6 +94,8 @@ struct csid_phy_config {
+ 
+ struct camss_buf_done_info {
+ 	u32 status; // reg
++	bool dropped; // the buffer goes back as an error
++	u64 sof_ticks; // the frame's start on the system counter, 0 for the CSID's last one
+ 	u64 sof_isp_ts_conv;
+ 	u64 eof_isp_ts_conv;
+ 	s64 isp_to_kernel_raw_ts_offset;
+@@ -106,6 +108,13 @@ struct camss_buf_done_info {
+ 
+ struct csid_device;
+ 
++/* A stream's last two starts of frame and its last end of frame: the system counter's low words */
++struct csid_frame_ticks {
++	u32 prev_sof;
++	u32 sof;
++	u32 eof;
++};
++
+ struct csid_hw_ops {
+ 	/*
+ 	 * configure_stream - Configures and starts CSID input stream
+@@ -144,6 +153,15 @@ struct csid_hw_ops {
+ 	 */
+ 	u64 (*sof_ticks)(struct csid_device *csid, u8 rdi);
+ 
++	/*
++	 * frame_ticks - The hardware's stamps of a stream's last frames
++	 * @csid: CSID device
++	 * @rdi: RDI of the stream
++	 * @ticks: Filled in, the previous start of frame first: should a frame start meanwhile,
++	 *	   the last start of frame is after the last end of frame (optional)
++	 */
++	void (*frame_ticks)(struct csid_device *csid, u8 rdi, struct csid_frame_ticks *ticks);
++
+ 	/*
+ 	 * reset - Trigger reset on CSID module and wait to complete
+ 	 * @csid: CSID device
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-480.c b/drivers/media/platform/qcom/camss/camss-vfe-480.c
+index 7196db0f1..c5c9e18df 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe-480.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-480.c
+@@ -8,9 +8,11 @@
+  * Copyright (C) 2021 Jonathan Marek
+  */
+ 
++#include <clocksource/arm_arch_timer.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
++#include <linux/math64.h>
+ 
+ #include "camss.h"
+ #include "camss-vfe.h"
+@@ -81,6 +83,9 @@ static inline int bus_irq_mask_0_comp_done(struct vfe_device *vfe, int n)
+ 
+ #define VFE_BUS_WM_SYSTEM_CACHE_CFG(n)	(BUS_REG_BASE + 0x260 + (n) * 0x100)
+ #define VFE_BUS_WM_BURST_LIMIT(n)	(BUS_REG_BASE + 0x264 + (n) * 0x100)
++/* the image address of the frame a write master finished last, and of the one it is at */
++#define VFE_BUS_WM_ADDR_STATUS_0(n)	(BUS_REG_BASE + 0x268 + (n) * 0x100)
++#define VFE_BUS_WM_ADDR_STATUS_3(n)	(BUS_REG_BASE + 0x274 + (n) * 0x100)
+ 
+ /* for titan 480, each bus client is hardcoded to a specific path
+  * and each bus client is part of a hardcoded "comp group"
+@@ -138,6 +143,7 @@ static void vfe_wm_update(struct vfe_device *vfe, u8 wm, struct camss_buffer *bu
+ {
+ 	u32 addr = buffer->addr[0];
+ 	wm = RDI_WM(wm); /* map to actual WM used (from wm=RDI index) */
++	buffer->queued = arch_timer_read_counter();
+ 	writel_relaxed(addr, vfe->base + VFE_BUS_WM_IMAGE_ADDR(wm));
+ }
+ 
+@@ -177,6 +183,162 @@ static void vfe_enable_irq(struct vfe_device *vfe)
+ 
+ static void vfe_isr_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id);
+ 
++/* The frames in a row whose buffer is not in the queue before that is said */
++#define WM_UNMATCHED_TELL	3
++
++/*
++ * struct vfe_wm_state - What a write master is at, and when the frame it finished last was
++ * @done: Image address of that frame
++ * @at: Image address of the frame it is at, between two frames still @done
++ * @dated: The CSID stamps the frames
++ * @start: Start of the frame in @done on the system counter, 0 if that cannot be told
++ * @end: End of the last frame, likewise
++ */
++struct vfe_wm_state {
++	u32 done;
++	u32 at;
++	bool dated;
++	u64 start;
++	u64 end;
++};
++
++/*
++ * vfe_wm_look - Read a write master's buffers and the time of its last frame as of one moment
++ * @vfe: VFE device
++ * @wm: Write master, as the lines count them
++ * @video: Its video device
++ * @state: Filled in
++ *
++ * The next frame may start while this reads. The CSID stamps it first, and the write master takes
++ * the next address a microsecond or two later. So a look counts if the write master was at one
++ * address all through it, and if that is the finished one, no frame started since its end. A write
++ * master that stays at a finished buffer while a frame comes in has no other one and writes over
++ * it: nothing dates that buffer any more.
++ */
++static void vfe_wm_look(struct vfe_device *vfe, int wm, struct camss_video *video,
++			struct vfe_wm_state *state)
++{
++	void __iomem *done = vfe->base + VFE_BUS_WM_ADDR_STATUS_0(RDI_WM(wm));
++	void __iomem *at = vfe->base + VFE_BUS_WM_ADDR_STATUS_3(RDI_WM(wm));
++	struct csid_device *csid = video->sof_csid;
++	struct csid_frame_ticks ticks;
++	int i;
++
++	*state = (struct vfe_wm_state){ .dated = csid && csid->res->hw_ops->frame_ticks };
++	if (!state->dated) {
++		state->done = readl_relaxed(done);
++		state->at = readl_relaxed(at);
++		return;
++	}
++
++	for (i = 0; i < 4; i++) {
++		u32 before = readl_relaxed(at);
++		u32 start;
++		u64 now;
++
++		csid->res->hw_ops->frame_ticks(csid, video->sof_rdi, &ticks);
++		state->done = readl_relaxed(done);
++		state->at = readl_relaxed(at);
++		now = arch_timer_read_counter();
++		state->end = now - (u32)((u32)now - ticks.eof);
++		if (state->at != before)
++			continue;
++		if (state->at != state->done)
++			start = ticks.prev_sof; /* the last one is the next frame's */
++		else if ((s32)(ticks.eof - ticks.sof) > 0)
++			start = ticks.sof;
++		else
++			continue;
++		state->start = now - (u32)((u32)now - start);
++		return;
++	}
++}
++
++/*
++ * vfe_wm_done - Hand out the buffer a write master finished
++ * @vfe: VFE device
++ * @wm: Write master, as the lines count them
++ *
++ * The interrupt's status bit stands for every frame that ended until the interrupt is served. Two
++ * frames taken for one left the queue a buffer behind the hardware for as long as the stream ran:
++ * each buffer went out at the end of the next frame, with that frame's time. So the write master
++ * is asked which buffer it finished. It goes out with its own frame's time, or as an error if that
++ * is gone, and so does the one before it: with no other buffer to take, the write master may have
++ * written over the last one for any number of frames since.
++ */
++static void vfe_wm_done(struct vfe_device *vfe, int wm)
++{
++	enum vfe_line_id id = READ_ONCE(vfe->wm_output_map[wm]);
++	u32 slack = arch_timer_get_rate() / 100000;
++	struct camss_buf_done_info info = { 0 };
++	struct vfe_wm_state state;
++	struct camss_video *video;
++	struct vfe_output *output;
++	u32 queued[2] = { 0 };
++	unsigned int unmatched;
++	unsigned long flags;
++	int ready = -1;
++	int i;
++
++	if (id == VFE_LINE_NONE) {
++		dev_err_ratelimited(vfe->camss->dev, "Received wm done for unmapped index\n");
++		return;
++	}
++	output = &vfe->line[id].output;
++	video = &vfe->line[id].video_out;
++	vfe_wm_look(vfe, wm, video, &state);
++
++	spin_lock_irqsave(&vfe->output_lock, flags);
++	for (i = 1; i >= 0; i--) {
++		struct camss_buffer *buf = output->buf[i];
++
++		if (!buf)
++			continue;
++		queued[i] = lower_32_bits(buf->addr[0]);
++		if (queued[i] != state.done)
++			continue;
++		/* Queued again while the write master, out of buffers, was still writing over it. */
++		if (state.dated && (state.start ?: state.end) + slack < buf->queued)
++			continue;
++		ready = i;
++	}
++	unmatched = ready < 0 ? output->unmatched + 1 : 0;
++	output->unmatched = unmatched;
++	spin_unlock_irqrestore(&vfe->output_lock, flags);
++
++	if (ready < 0) {
++		/* Once, that is a frame handed out with the interrupt before. */
++		if (unmatched == WM_UNMATCHED_TELL)
++			dev_warn_ratelimited(vfe->camss->dev,
++					     "VFE%d: wrote %08x, but queued are %08x and %08x\n",
++					     vfe->id, state.done, queued[0], queued[1]);
++		return;
++	}
++
++	if (ready == 1) {
++		u32 done = state.done;
++
++		/* That was the last buffer the write master had. With another one, see if it came in time. */
++		info.dropped = true;
++		vfe_buf_done(vfe, wm, &info);
++		vfe_wm_look(vfe, wm, video, &state);
++		if (state.done != done)
++			state.start = 0;
++	}
++	info.sof_ticks = state.start;
++	info.dropped = state.dated && !state.start;
++	vfe_buf_done(vfe, wm, &info);
++
++	if (ready == 1 || info.dropped || state.at != state.done) {
++		u64 age = state.start ? arch_timer_read_counter() - state.start : 0;
++
++		dev_warn_ratelimited(vfe->camss->dev,
++				     "VFE%d: interrupt served late, %llu us after the frame's start, %d frame(s) dropped\n",
++				     vfe->id, mul_u64_u32_div(age, USEC_PER_SEC, arch_timer_get_rate()),
++				     ready + info.dropped);
++	}
++}
++
+ /*
+  * vfe_isr - VFE module interrupt handler
+  * @irq: Interrupt line
+@@ -210,11 +372,8 @@ static irqreturn_t vfe_isr(int irq, void *dev)
+ 
+ 		/* Loop through all WMs IRQs */
+ 		for (i = 0; i < MSM_VFE_IMAGE_MASTERS_NUM; i++) {
+-			if (status & BUS_IRQ_MASK_0_COMP_DONE(vfe, RDI_COMP_GROUP(i))) {
+-				struct camss_buf_done_info buf_done_info;
+-				memset(&buf_done_info, 0 ,sizeof(struct camss_buf_done_info));
+-				vfe_buf_done(vfe, i, &buf_done_info);
+-			}
++			if (status & BUS_IRQ_MASK_0_COMP_DONE(vfe, RDI_COMP_GROUP(i)))
++				vfe_wm_done(vfe, i);
+ 		}
+ 	}
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+index d2cc21f42..477e4ce9f 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -461,15 +461,16 @@ u32 vfe_hw_version(struct vfe_device *vfe)
+  * on CLOCK_MONOTONIC. The write master finishes a frame's readout later, by however long the
+  * interrupt waited too. A tracker wants the start of frame, which the stock camera stack reports.
+  */
+-static u64 vfe_buf_timestamp(struct camss_video *video, u64 now)
++static u64 vfe_buf_timestamp(struct camss_video *video, u64 now, u64 sof)
+ {
+ 	struct csid_device *csid = video->sof_csid;
+-	u64 sof, counter;
++	u64 counter;
+ 	u32 rate;
+ 
+ 	if (!csid)
+ 		return now;
+-	sof = csid->res->hw_ops->sof_ticks(csid, video->sof_rdi);
++	if (!sof)
++		sof = csid->res->hw_ops->sof_ticks(csid, video->sof_rdi);
+ 	counter = arch_timer_read_counter();
+ 	rate = arch_timer_get_rate();
+ 	/* Not stamped yet, or no stamp of this frame. */
+@@ -488,6 +489,7 @@ void vfe_buf_done(struct vfe_device *vfe, int wm, struct camss_buf_done_info *bu
+ 	unsigned long flags;
+ 	u32 index;
+ 	u64 ts = ktime_get_ns();
++	enum vb2_buffer_state state = buf_done_info->dropped ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE;
+ 
+ 	spin_lock_irqsave(&vfe->output_lock, flags);
+ 
+@@ -505,7 +507,7 @@ void vfe_buf_done(struct vfe_device *vfe, int wm, struct camss_buf_done_info *bu
+ 		goto out_unlock;
+ 	}
+ 
+-	ready_buf->vb.vb2_buf.timestamp = vfe_buf_timestamp(&line->video_out, ts);
++	ready_buf->vb.vb2_buf.timestamp = vfe_buf_timestamp(&line->video_out, ts, buf_done_info->sof_ticks);
+ 	ready_buf->vb.sequence = output->sequence++;
+ 
+ 	index = 0;
+@@ -526,7 +528,7 @@ void vfe_buf_done(struct vfe_device *vfe, int wm, struct camss_buf_done_info *bu
+ 
+ 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+ 
+-	vb2_buffer_done(&ready_buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
++	vb2_buffer_done(&ready_buf->vb.vb2_buf, state);
+ 
+ 	return;
+ 
+@@ -572,6 +574,7 @@ int vfe_enable_output_v2(struct vfe_line *line)
+ 	output->state = VFE_OUTPUT_ON;
+ 
+ 	output->sequence = 0;
++	output->unmatched = 0;
+ 	output->wait_reg_update = 0;
+ 	reinit_completion(&output->reg_update);
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.h b/drivers/media/platform/qcom/camss/camss-vfe.h
+index 0031887b8..9c0754535 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.h
++++ b/drivers/media/platform/qcom/camss/camss-vfe.h
+@@ -78,6 +78,7 @@ struct vfe_output {
+ 	};
+ 	enum vfe_output_state state;
+ 	unsigned int sequence;
++	unsigned int unmatched;	/* interrupts in a row for a buffer that is not in buf */
+ 
+ 	int wait_reg_update;
+ 	struct completion sof;
+diff --git a/drivers/media/platform/qcom/camss/camss-video.h b/drivers/media/platform/qcom/camss/camss-video.h
+index 924bfe6db..ef7782d59 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.h
++++ b/drivers/media/platform/qcom/camss/camss-video.h
+@@ -129,6 +129,7 @@ struct camss_custom_plane_layout
+ struct camss_buffer {
+ 	struct vb2_v4l2_buffer vb;
+ 	dma_addr_t addr[3];
++	u64 queued; /* when the hardware got the address, on the system counter */
+ 	struct list_head queue;
+ 
+ 	// Keep track of the composite group DONE events received for this buffer
