@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Unlicense
 #include <algorithm>
 // pico-vrgrab Ш В К/С [полуугол_гор°] [глаз 0|1] : картинка с выхода на панели (KMS), выпрямленная от искажения линз, NV12 в stdout с постоянной частотой.
 // Нужна CAP_SYS_ADMIN (drmModeGetFB2). Конец: SIGINT/SIGTERM или закрытый stdout.

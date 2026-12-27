@@ -163,6 +163,19 @@ struct pico4_hand_ask
 	uint32_t reserved;
 };
 
+/*!
+ * Another camera rate for as long as somebody asks: a fresh time, renewed within 3 s. At 60 Hz the flashes of Vive base
+ * stations (120 Hz) keep their place against the exposures for minutes, so a station can stay unseen; at 50 Hz all are seen.
+ */
+#define PICO4_CAMERA_RATE_ASK_PATH "/dev/shm/pico4-camera-hz"
+
+struct pico4_camera_rate_ask
+{
+	int64_t time_ns; //!< CLOCK_MONOTONIC, 0: no longer wanted.
+	uint32_t hz;     //!< 50 or 60.
+	uint32_t reserved;
+};
+
 struct pico4_hand_sets
 {
 	uint64_t magic;

@@ -44,14 +44,17 @@ class Texts(unittest.TestCase):
         # Each text is named in the source, also where a condition picks one of two.
         self.assertFalse({key for key in english if f'"{key}"' not in source}, "texts nothing uses")
 
-    def test_every_language_the_panel_offers_has_every_text_with_its_placeholders(self) -> None:
+    def test_english_and_russian_are_whole_and_no_language_has_a_text_of_its_own(self) -> None:
+        # EZFrame's own pages are written in these two; the panel shows English where a language lacks a text
+        # (Texts::our), so a missing one is no error elsewhere, a misspelt key or placeholder is.
         header = (RECIPE / "pico4_setup.h").read_text(encoding="utf-8")
         table = header[header.index("pico4_setup_languages[") :]
         offered = re.findall(r'\{"([a-z]+)", "[^"]+"\},', table[: table.index("};")])
         self.assertEqual(sorted(self.languages), sorted(offered))
         english = self.languages["english"]
+        self.assertEqual(sorted(self.languages["russian"]), sorted(english))
         for language, texts in self.languages.items():
-            self.assertEqual(sorted(texts), sorted(english), language)
+            self.assertEqual(set(texts) - set(english), set(), language)
             for key, value in texts.items():
                 self.assertEqual(value.count("%s"), english[key].count("%s"), f"{language} {key}")
                 self.assertTrue(value.strip(), f"{language} {key}")

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Unlicense
 # mount.sh on|off : подставить исправленные страницы SteamVR (шаг «Диван» в настройке зоны)
 W=/opt/steamvr/resources/webinterface/dashboard; R=/run/pico4-webui;
 if [ "$1" = off ]; then for f in $(ls $R 2>/dev/null); do umount "$W/$f" 2>/dev/null; done; rm -rf $R; exit 0; fi

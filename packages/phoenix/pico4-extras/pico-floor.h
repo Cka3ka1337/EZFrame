@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Unlicense
 // pico-floor.h: уровень пола по контроллеру, который положили на пол. Нижняя точка его корпуса (hull.h) в сырых осях шлема = пол. Без OpenVR внутри: проверяется floor_test.cpp
 #pragma once
 #include "hull.h"

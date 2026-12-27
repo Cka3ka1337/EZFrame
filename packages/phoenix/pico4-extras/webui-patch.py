@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Unlicense
 """patch.py <папка dashboard> <куда> : шаг «Мебель» в окне настройки зоны SteamVR. Файлы Valve не меняются: исправленные копии кладутся в <куда>,
 их подставляет dualboot-webui.service. Каждое место должно найтись ровно один раз, иначе (новая SteamVR) ничего не делаем: код 3, меню остаётся родным."""
 import hashlib, os, re, sys

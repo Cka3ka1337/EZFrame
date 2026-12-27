@@ -1,4 +1,6 @@
-# overpressure packages
+# EZFrame packages
+
+> Part of [EZFrame](../README.md): the packages of [overpressure](https://github.com/overpressure/packages) at `a788671` with EZFrame's changes ([list, Russian](../docs/changes.md)). The text below is overpressure's.
 
 **TL;DR:** the Arch packages that [overpressure](https://github.com/overpressure/overpressure) builds for
 its headsets' system images, and each headset's image definition. Every package owns its recipe, patches,

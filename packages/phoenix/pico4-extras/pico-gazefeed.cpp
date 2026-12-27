@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Unlicense
 // pico-gazefeed [сек] [hand] : кладёт взгляд туда, откуда его берёт Steam Link (общая память SteamVR; на Steam Frame пишет tools/eyetracking).
 // Привязано к одной версии vrclient.so (размер + начало функций); на другой выходит, ничего не трогая. Пока взгляд поддельный: ±20° за 6 с, с hand = туда, где ПРАВЫЙ контроллер (не виден: стоит на месте).
 #include "openvr_new.h"

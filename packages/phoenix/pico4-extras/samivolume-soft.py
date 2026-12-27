@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: Unlicense
 """samivolume образа, но подъём низов обработки Pico ограничен: в неё уходит громкость не тише -6 дБ (иначе на малой громкости +17 дБ на 200 Гц, «как в бочке»)."""
 import importlib.machinery, importlib.util, sys
 FLOOR = -6

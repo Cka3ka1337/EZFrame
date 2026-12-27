@@ -30,6 +30,7 @@ extend-include = [
     "phoenix/pico4-xr/pico4-listeners",
     "phoenix/pico4-xr/pico4-station",
     "phoenix/pico4-xr/pico4-still-gate",
+    "phoenix/pico4-xr/slam-rooms",
 ]
 
 [tool.ruff.lint]
@@ -103,4 +104,5 @@ include = [
     "phoenix/pico4-xr/pico4-listeners",
     "phoenix/pico4-xr/pico4-station",
     "phoenix/pico4-xr/pico4-still-gate",
+    "phoenix/pico4-xr/slam-rooms",
 ]

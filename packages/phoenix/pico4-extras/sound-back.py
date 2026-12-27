@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: Unlicense
 """sound_back.py [dry|--wake] : (root) the stream's sound back when PipeWire was restarted and vrlink was left with a dead connection. The stream is not restarted.
 vrlink compares its sample rate with every audio packet of the PC. SVLClientAudio: +0xc4c rate now, +0xc50 channels, +0xc40 the PC's rate, +0x1dd4 running. Another number at +0xc4c makes it reopen the sound by itself (Init(true)). Only for the vrlink builds in KNOWN (sha256: vtable).
 --wake: started after a sleep, watches for 30 s and acts only if the stream's output stays unconnected"""

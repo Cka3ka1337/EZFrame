@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Unlicense
 # Вместо gst-launch в pico-record: конвейер из аргументов + настоящий опорный кадр (IDR) каждые 2 с. Venus в HEVC сам ставит I-кадры типа TRAIL, с них не перемотать
 import signal, sys
 import gi

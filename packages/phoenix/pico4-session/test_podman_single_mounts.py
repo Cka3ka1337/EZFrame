@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Unlicense
 """podman-single-mounts: what reaches the real podman."""
 
 import os

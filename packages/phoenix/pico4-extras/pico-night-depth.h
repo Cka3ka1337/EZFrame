@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Unlicense
 // Глубина по 4 камерам трекинга: перебор расстояний + согласование соседей (SGM). Сетка N x N в осях головы (тангенс угла), значение = 1/z (1/м).
 #pragma once
 #include <algorithm>
