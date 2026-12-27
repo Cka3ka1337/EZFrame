@@ -961,7 +961,7 @@ draw_nav(cairo_t *c, const Frame &f, const State &s, const Texts &t)
 	cairo_rectangle(c, 0, 0, kNavW, f.h);
 	cairo_fill(c);
 	set(c, kWhite);
-	pico4_text::line(c, "Overpressure", 30, 34, kNavW - 44, 32, false);
+	pico4_text::line(c, "EZFrame", 30, 34, kNavW - 44, 32, false);
 	std::string facts = "PICO 4";
 	if (!s.about.release.empty()) {
 		facts += "  \xC2\xB7  " + s.about.release.substr(0, s.about.release.find(".dev")); // a build's date is on the About page
