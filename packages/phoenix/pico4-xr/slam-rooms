@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Unlicense
+"""Keep the head tracker's maps of the rooms with a play area (docs/xr.md#room-setup).
+
+    slam-rooms [STATE [CHAPERONE...]]    before each start of pico4-slamd (its unit)
+
+PICO OS's tracker loads the two newest maps of its folder, and keeps two when it saves. Started where
+it does not know the room (in the dark, on a shelf), it begins a new one, and the map of that session,
+however short, pushes out a room its user has set up: two such starts, and the play area is gone.
+So the maps of the rooms with a play area of their own in SteamVR are kept in STATE/rooms as well, and
+the tracker finds the two that matter most as its newest: rooms with a play area first, then the one
+used last. The tracker never writes into a map it has loaded: a hard link keeps one, at no cost.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import struct
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+STATE = Path("/var/lib/pico4-stock-slam")
+CHAPERONES = "/home/*/.local/share/Steam/config/chaperone_info.vrchap"
+
+#: The tracker's own limit, for the maps it loads and for those it leaves.
+TRACKER_MAPS = 2
+#: The rooms kept beside them.
+KEPT_ROOMS = 8
+
+#: A room's id in the shape of its map's boundary (pico4-slamd's room.h).
+SIDE_MIN, SIDE_STEP = 1.5, 0.0002
+
+
+class Map(NamedTuple):
+    """One map file."""
+
+    path: Path
+    uuid: str
+    universe: int | None  #: SteamVR's number of the room, from its id; None if the boundary has none.
+    saved: int  #: When the tracker saved it, ns.
+
+
+def room_id(points: list[tuple[float, float, float]]) -> int | None:
+    """Return the id a reference shape carries, as room.h's room_decode."""
+    if len(points) != 4:  # noqa: PLR2004  # a quadrilateral
+        return None
+    sides = [math.dist(points[i], points[(i + 1) % 4]) for i in range(4)]  # a map can lie a little tilted
+    values = []
+    if not all(math.isfinite(side) for side in sides):
+        return None
+    for side in sides[:3]:
+        steps = (side - SIDE_MIN) / SIDE_STEP
+        value = math.floor(steps + 0.5)
+        if not 0 <= value <= 0xFFF or abs(steps - value) > 0.25:  # noqa: PLR2004  # more than 50 um off a step
+            return None
+        values.append(value)
+    lengths = [SIDE_MIN + value * SIDE_STEP for value in values]
+    if abs(math.hypot(lengths[0] - lengths[2], lengths[1]) - sides[3]) > 0.001:  # noqa: PLR2004  # a millimetre
+        return None
+    return values[0] << 24 | values[1] << 12 | values[2]
+
+
+def universe_of(identity: str) -> int:
+    """Return the SteamVR universe of a room's identity (FNV-1a), as the driver's pico4_hmd_get_universe."""
+    value = 0xCBF29CE484222325
+    for byte in identity.encode():
+        value = (value ^ byte) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return value if value > 1 and value != 424242 else value + 2  # noqa: PLR2004  # vrserver's special ones
+
+
+def read_map(path: Path, identities: dict[int, str]) -> Map | None:
+    """Return a map file's name, room and time, or None if this is no map this program knows."""
+    try:
+        with path.open("rb") as file:
+            head = file.read(4096)
+            saved = os.fstat(file.fileno()).st_mtime_ns
+        magic, _version, length = struct.unpack_from("<4sIQ", head)
+        if magic != b"OCIP" or length != 36:  # noqa: PLR2004  # a UUID's length
+            return None
+        uuid = head[16:52].decode("ascii")
+        _created, _sessions, length = struct.unpack_from("<QIQ", head, 52)
+        _saved_boundary, count = struct.unpack_from("<BQ", head, 72 + length)
+        points = [struct.unpack_from("<3d", head, 81 + length + 24 * i) for i in range(min(count, 5))]
+    except (OSError, struct.error, UnicodeDecodeError):
+        return None
+    if set(uuid) - set("0123456789abcdef-"):
+        return None
+    room = room_id(points)
+    identity = None if room is None else identities.get(room, f"room-{room:09x}")
+    return Map(path, uuid, None if identity is None else universe_of(identity), saved)
+
+
+def read_identities(state: Path) -> dict[int, str]:
+    """Return pico4-slamd's table of the rooms from before the ids: the id, and the identity they keep."""
+    identities = {}
+    try:
+        text = (state / "boundary/pico4_rooms.txt").read_text()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    for line in text.splitlines():
+        room, _, identity = line.partition(" ")
+        try:
+            identities[int(room, 16)] = identity
+        except ValueError:
+            continue
+    return identities
+
+
+def set_up(chaperones: list[Path]) -> set[int]:
+    """Return the universes with a play area someone set up: a new one has a square metre with 4 corners."""
+    universes = set()
+    for path in chaperones:
+        try:
+            known = json.loads(path.read_bytes())["universes"]
+            for universe in known:
+                corners = len(universe.get("collision_bounds") or [])
+                if corners > 4 or (corners and universe.get("play_area") not in (None, [1, 1])):  # noqa: PLR2004
+                    universes.add(int(universe["universeID"]))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return universes
+
+
+def number(path: Path) -> int:
+    """Return the number the tracker gave a map file, its place in time; -1 for another name."""
+    return int(path.stem) if path.stem.isascii() and path.stem.isdigit() else -1
+
+
+def newest(maps: list[Map | None]) -> dict[str, Map]:
+    """Return the last saved file of each map."""
+    found: dict[str, Map] = {}
+    for one in maps:
+        if one is not None and (one.uuid not in found or one.saved > found[one.uuid].saved):
+            found[one.uuid] = one
+    return found
+
+
+def keep(source: Path, target: Path) -> None:
+    """Make @p target the same file as @p source, at once or not at all."""
+    fresh = target.with_name(f".{target.name}.new")
+    fresh.unlink(missing_ok=True)
+    fresh.hardlink_to(source)
+    fresh.replace(target)
+
+
+def settle(state: Path, universes: set[int]) -> list[str]:
+    """Keep the maps of @p universes, and give the tracker its two; returns what was done."""
+    maps, rooms = state / "maps", state / "rooms"
+    if not maps.is_dir():
+        return []
+    rooms.mkdir(mode=0o700, exist_ok=True)
+    identities, done = read_identities(state), []
+    live = newest([read_map(path, identities) for path in maps.glob("*.finchz") if number(path) >= 0])
+    kept = newest([read_map(path, identities) for path in rooms.glob("*.finchz")])
+    for uuid, one in live.items():
+        if one.universe in universes and (uuid not in kept or one.saved > kept[uuid].saved):
+            keep(one.path, rooms / f"{uuid}.finchz")
+            kept[uuid] = one._replace(path=rooms / f"{uuid}.finchz")
+
+    def worth(one: Map) -> tuple[bool, int]:
+        return one.universe in universes, one.saved
+
+    best = sorted(newest([*kept.values(), *live.values()]).values(), key=worth, reverse=True)[:TRACKER_MAPS]
+    numbers = sorted((number(path) for path in maps.glob("*.finchz")), reverse=True)
+    if {live[one.uuid].path if one.uuid in live else None for one in best} != {
+        maps / f"{n}.finchz" for n in numbers[: len(best)]
+    }:
+        for place, one in enumerate(reversed(best), max([*numbers, 0]) + 1):
+            back = one.uuid not in live
+            keep(one.path, maps / f"{place}.finchz")
+            if not back:
+                live[one.uuid].path.unlink()
+            done.append(f"{'returned' if back else 'moved up'} {one.uuid} as {place}")
+    for one in sorted(kept.values(), key=worth, reverse=True)[KEPT_ROOMS:]:
+        one.path.unlink()
+        done.append(f"forgot {one.uuid}")
+    return done
+
+
+def main(argv: list[str]) -> int:
+    """Settle the maps; the tracker starts whatever happens here."""
+    state = Path(argv[1]) if len(argv) > 1 else STATE
+    chaperones = [Path(name) for name in argv[2:]] or sorted(Path("/").glob(CHAPERONES[1:]))
+    try:
+        for line in settle(state, set_up(chaperones)):
+            print(f"slam-rooms: {line}")
+    except OSError as error:
+        print(f"slam-rooms: {error}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

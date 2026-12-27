@@ -5,7 +5,7 @@
 # WirePlumber. The preset enables the sensors; the tests run in the build.
 pkgname=pico4-xr
 pkgver=2026.11.25
-pkgrel=2
+pkgrel=2.1
 pkgdesc="PICO 4 XR hardware: the sensor and compute DSPs, the head IMU, the station, lenses and cameras"
 arch=(any)
 url="https://github.com/overpressure/phoenix/tree/main/docs"
@@ -29,13 +29,15 @@ source=(60-persistent-v4l.rules
         pico4-slpi.service
         70-pico4-xr.rules
         sensorspd
+        slam-rooms
         stock-slam
         50-pico4-xr.preset
-        test_imu.py test_imu_wait.py test_lens_tool.py test_station_tool.py test_listeners_still_gate.py)
+        test_imu.py test_imu_wait.py test_lens_tool.py test_station_tool.py test_listeners_still_gate.py
+        test_slam_rooms.py)
 sha256sums=('c8eff56c71f68fce30eff72038cdecc49e52e416ffc357284ea29698ccae3a46'
             '4bda117b2136fdfbf7125b51643f6c56558db37b233ae538798ee806e69e1efc'
             '8c5eb9a0ca4036f02d8f521ef15ab2494b79551f942d010a8a7ef03268618771'
-            '31810473839b7fdd4cd7102aab9004cf4376bad0c78947a6abceddbb4ba17e7e'
+            '6a8747d4d620fab1da82924772ea9f5c99d04822975098785c0e21a79c503799'
             '92a47a9cb6a82990ced0a9907a73b4d5625e3add51ba353ec039fca088b99e01'
             '0efdadb4d2add943fb74bc28adc6d3c84da5fa7bccd6c3b8844f0002b97cb3ec'
             '20782789dacffbebb94fdc1072782f155e43651867bc612970a881d9534fc665'
@@ -44,20 +46,22 @@ sha256sums=('c8eff56c71f68fce30eff72038cdecc49e52e416ffc357284ea29698ccae3a46'
             '48541b0e3753785be8bf157fb8bb7e0fc511bc148a7cfbb4e497f5ce9f514b52'
             '7b8d87a76f541b397b386ef9f41d76a2eb89c62b8a4a85d35ce9af5e639b3196'
             'f8f2f3934966e17bf43aa04ec5dbbc2481723aae67d7001b81e9d938f7a6ef18'
-            '53986c8d34e007d8069e65bf0bfb20c9c33f283a5fcca02d946593c05c6c9201'
+            'c90f3eb3119eaf9d26354020afd6663b50c8e4e0f9f6f186a8026ceff638a406'
             'b57bc26f73ab20052e6c798c0b99c121d0f19ce038e9c3b4d417428d6a4827fc'
             '4f00f78258093f698a07fa681725c8b8e70daa76f6e883cb688dc63d3b866e5e'
             '1c7ef1d7f07e2a7557f17b7a2f46ea225af4ae33bb3b2a1daaebc208573ed8cf'
+            'a65c67a8949bfc0bb8dcc5d50e50d4f4ccb0a9ef39b62f726e7dcedd2b0b0c00'
             '3cc76be5a6b83e1c68c0c8c1de54610fb61b452023a2eb35f3363ab0f7a4cabe'
             '9c041fb592fd107346dcad9ef6384d14973aae437a760fdc41fd59ed109f599b'
             '0b9fe5a3d6034964e1690fb40166398a7e9b7cfe247e54fd3ca90d8a2a550fce'
             'a4ebecf6717f86bc0ee8e177a95abffd3297d3cdde08b34983da1d0218536710'
-            '63af9fb9fb7b65d79e878e7456d002b3d337534c8655abaa4c37b42076067f68'
+            '8eac7affc351414e07f3da55aa44f0f5979b111465bc95ca8e6df7c97d63465a'
             'a141afc50501260ccd6af0375023a2cb6f4dcd31ec9f3919f7c9c745d4a0bad6'
-            'd10d79fe429ca863663864e6c9748600fa421db7e6c488b7996e0f80256593df')
+            'd10d79fe429ca863663864e6c9748600fa421db7e6c488b7996e0f80256593df'
+            '14e39b1cfaf41582a12310fa7ebd68da824af11fcf0e4854160ebad5cf4318be')
 
 build() {
-  python3 -B -m unittest test_imu test_imu_wait test_lens_tool test_station_tool test_listeners_still_gate
+  python3 -B -m unittest test_imu test_imu_wait test_lens_tool test_station_tool test_listeners_still_gate test_slam_rooms
 }
 
 package() {
@@ -77,6 +81,7 @@ package() {
   install -Dm644 pico4-slpi.service "$pkgdir/usr/lib/systemd/system/pico4-slpi.service"
   install -Dm644 70-pico4-xr.rules "$pkgdir/usr/lib/udev/rules.d/70-pico4-xr.rules"
   install -Dm755 sensorspd "$pkgdir/usr/libexec/pico4/sensorspd"
+  install -Dm755 slam-rooms "$pkgdir/usr/libexec/pico4/slam-rooms"
   install -Dm755 stock-slam "$pkgdir/usr/libexec/pico4/stock-slam"
   install -Dm644 50-pico4-xr.preset -t "$pkgdir/usr/lib/systemd/system-preset"
 }

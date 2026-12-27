@@ -5,7 +5,9 @@
 The lens motor hangs off the GD32 MCU on /dev/ttyHS1, which also runs the fan and takes firmware
 updates. This tool can only build the frames listed here: the position and move-state queries, the
 timestamp report's switch (always off) and a move within the headset's range. A running session
-follows the position (docs/xr.md#lens-distortion-and-ipd).
+follows the position (docs/xr.md#lens-distortion-and-ipd): a move is announced to it, since lenses found
+elsewhere without one were knocked, and Overpressure Settings moves them back (with PICO4_LENS_QUIET=1,
+which announces nothing).
 
     pico4-lens              the separation in mm
     pico4-lens set 63.5     move the lenses there, wait until they stop
@@ -172,6 +174,23 @@ def move(
     return end
 
 
+def announce(position: int, runtime: str | None = None) -> None:
+    """Leave where the lenses belong now in the session's runtime directory, for its driver and its settings."""
+    if os.environ.get("PICO4_LENS_QUIET") == "1":
+        return
+    root = getattr(os, "geteuid", lambda: 1)() == 0
+    runtime = runtime or (None if root else os.environ.get("XDG_RUNTIME_DIR")) or "/run/user/1000"
+    path = os.path.join(runtime, "pico4-lens.moved")
+    part = f"{path}.{os.getpid()}"
+    try:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"{position / 100:.2f}\n")
+        os.replace(part, path)
+    except OSError:
+        return  # no session runs
+
+
 def main(argv: list[str] | None = None) -> int:
     """Print the separation in mm, after a move with set."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -181,7 +200,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     port = Port()
     try:
-        end = move(port, round(args.mm * 100)) if args.command == "set" else position(port)
+        if args.command == "set":
+            target = round(args.mm * 100)
+            frame(MOVE, target)  # refuses a bad target before anything is said of it
+            announce(target)  # before, so that nobody takes the move for a knock
+            end = move(port, target)
+            announce(target if abs(end - target) <= TOLERANCE else end)
+        else:
+            end = position(port)
     except (OSError, RuntimeError, ValueError) as e:
         print(f"pico4-lens: {e}", file=sys.stderr)
         return 1

@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Unlicense
 """pico4-lens: only stock's lens frames can be built, and a move follows the stock service."""
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
+import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 _loader = importlib.machinery.SourceFileLoader("pico4_lens", str(HERE / "pico4-lens"))
@@ -112,6 +117,43 @@ class MoveTests(unittest.TestCase):
         clock = iter(range(0, 1000, 10))
         with self.assertRaises(TimeoutError):
             lens.move(FakePort([0] + [1] * 50, 6350), 6350, sleep=lambda _: None, now=lambda: next(clock))
+
+
+class AnnounceTests(unittest.TestCase):
+    """A move is announced with the place the lenses belong at; the settings' own return is not."""
+
+    def run_tool(self, argv: list[str], port: FakePort, **env: str) -> tuple[int, str | None]:
+        with tempfile.TemporaryDirectory() as runtime:
+            with (
+                mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "PICO4_LENS_QUIET": "", **env}),
+                mock.patch.object(os, "geteuid", lambda: 1000, create=True),
+                mock.patch.object(lens, "Port", lambda: port),
+                mock.patch.object(lens.time, "sleep", lambda _: None),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = lens.main(argv)
+            files = list(Path(runtime).iterdir())
+            self.assertLessEqual([f.name for f in files], ["pico4-lens.moved"])
+            return code, files[0].read_text() if files else None
+
+    def test_a_move_says_where_the_lenses_belong(self):
+        self.assertEqual(self.run_tool(["set", "72"], FakePort([0, 1, 0], 7188)), (0, "72.00\n"))
+
+    def test_the_near_end_stop_is_where_they_belong(self):
+        self.assertEqual(self.run_tool(["set", "58"], FakePort([0, lens.NEAR_END], 5962)), (0, "59.62\n"))
+
+    def test_the_return_after_a_knock_says_nothing(self):
+        self.assertEqual(self.run_tool(["set", "72"], FakePort([0, 0], 7200), PICO4_LENS_QUIET="1"), (0, None))
+
+    def test_reading_and_bad_targets_say_nothing(self):
+        self.assertEqual(self.run_tool([], FakePort([], 7188)), (0, None))
+        port = FakePort([0], 7188)
+        self.assertEqual(self.run_tool(["set", "80"], port), (1, None))
+        self.assertEqual(port.sent, [])
+
+    def test_no_session_is_no_error(self):
+        lens.announce(7200, str(HERE / "no-such-directory"))
 
 
 if __name__ == "__main__":
