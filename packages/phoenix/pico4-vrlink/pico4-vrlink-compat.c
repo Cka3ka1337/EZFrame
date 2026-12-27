@@ -42,7 +42,26 @@
  * times a fixed offset, and the PC places its PICO 4 model there. So for our controllers the
  * driver-from-head transform gets aim-to-grip (PICO OS's calibration, our driver's grip pose) times
  * Valve's offset composed onto it; SteamVR derives the sent point's velocity from it.
+ *
+ * The packing runs for each controller with every packet to the PC, six a frame, and there reads each input
+ * with a call of its own, half of them inputs a PICO 4 controller does not have, and IVRSystem's legacy state
+ * of the controller, only to see whether there is one. Here the first read of a round takes all inputs that are
+ * there, the others get theirs from that (as fresh as before, to the microseconds between them), and what is
+ * missing and whether the controller is there is looked at ten times a second. In a game vrlink's busiest thread
+ * did 8 % of all the headset's work, and does 6 % so.
  */
+#define VR_SLOT_READ_PATH_BATCH 0       // IVRPaths_002::ReadPathBatch
+#define VR_SLOT_GET_CONTROLLER_STATE 37 // IVRSystem_026::GetControllerState
+//! The size of an input's value, which the packing reads into.
+#define INPUT_VALUE_SIZE 72
+//! Inputs of one controller read together; any above that are read as before.
+#define INPUT_PATHS 64
+//! How long values read together may be handed out: a round takes far less (microseconds).
+#define INPUT_FRESH_US 1000
+//! How long an input the controller does not have is taken as missing (microseconds).
+#define INPUT_MISSING_US 100000
+//! How long the packing may take a controller's presence as known (microseconds).
+#define STATE_FRESH_US 100000
 #define VR_SLOT_GET_STRING_PROPERTY 28 // IVRSystem_026::GetStringTrackedDeviceProperty
 #define VR_SLOT_STRING_TO_HANDLE 2     // IVRPaths_002::StringToHandle
 #define VR_SLOT_GET_DRIVER_POSE 12     // IVRClientInternal_XXX: a device's driver pose, as vrlink reads it
@@ -69,6 +88,20 @@ typedef uint32_t (*vr_get_string_property)(void *self, uint32_t device, int32_t 
 typedef int32_t (*vr_string_to_handle)(void *self, uint64_t *handle, const char *path);
 typedef uint64_t (*vr_get_driver_pose)(void *self, uint32_t device, uint8_t *out);
 
+//! OpenVR's PathRead_t.
+typedef struct
+{
+	uint64_t path;
+	void *buffer;
+	uint32_t size;
+	uint32_t tag;
+	uint32_t required;
+	int32_t error;
+	const char *text;
+} vr_path_read;
+typedef int32_t (*vr_read_path_batch)(void *self, uint64_t container, vr_path_read *batch, uint32_t count);
+typedef bool (*vr_get_controller_state)(void *self, uint32_t device, void *state, uint32_t size);
+
 //! The start of DriverPose_t: quaternions are w, x, y, z.
 typedef struct
 {
@@ -82,6 +115,10 @@ typedef struct
 static vr_get_string_property real_get_string_property;
 static vr_string_to_handle real_string_to_handle;
 static vr_get_driver_pose real_get_driver_pose;
+static vr_read_path_batch real_read_path_batch;
+static vr_get_controller_state real_get_controller_state;
+//! The device + 1 whose type the packing just read, on its thread: the state it asks for next is only looked at.
+static __thread uint32_t g_packing;
 //! vrlink's IVRSystem, which the pose hook asks for a device's type.
 static void *g_system;
 
@@ -208,6 +245,7 @@ hook_get_string_property(void *self, uint32_t device, int32_t prop, char *value,
 	int32_t real_error = 0;
 	uint32_t n = real_get_string_property(self, device, prop, value, size, &real_error);
 	if (prop == VR_PROP_CONTROLLER_TYPE && real_error == 0 && value != NULL && strcmp(value, "pico_controller") == 0) {
+		g_packing = device + 1;
 		return vr_string_result("frame_controller", value, size, error);
 	}
 	if (error != NULL) {
@@ -225,6 +263,153 @@ hook_string_to_handle(void *self, uint64_t *handle, const char *path)
 		}
 	}
 	return real_string_to_handle(self, handle, path);
+}
+
+static uint64_t
+now_us(void)
+{
+#if defined(__aarch64__)
+	uint64_t ticks, hz;
+	__asm__ volatile("mrs %0, cntvct_el0" : "=r"(ticks));
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+	return ticks / (hz / 100000) * 10;
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+#endif
+}
+
+static bool
+hook_get_controller_state(void *self, uint32_t device, void *state, uint32_t size)
+{
+	static __thread struct
+	{
+		uint64_t at;
+		bool there;
+	} seen[VR_MAX_DEVICES];
+	const bool packing = g_packing == device + 1 && device < VR_MAX_DEVICES;
+	g_packing = 0;
+	if (!packing) {
+		return real_get_controller_state(self, device, state, size);
+	}
+	const uint64_t now = now_us();
+	if (seen[device].at == 0 || now - seen[device].at > STATE_FRESH_US) {
+		seen[device].there = real_get_controller_state(self, device, state, size);
+		seen[device].at = now;
+	} else if (state != NULL) {
+		memset(state, 0, size);
+	}
+	return seen[device].there;
+}
+
+//! One controller's inputs, in the order the packing first asked for them.
+typedef struct
+{
+	uint64_t container;
+	uint64_t at; //!< When they were read together.
+	unsigned count, next;
+	bool fresh[INPUT_PATHS]; //!< Read together and not handed out yet.
+	uint64_t missing[INPUT_PATHS]; //!< When the read of this one failed last; 0: it is there.
+	vr_path_read read[INPUT_PATHS];
+	uint8_t value[INPUT_PATHS][INPUT_VALUE_SIZE];
+} input_round;
+
+//! PICO4_VRLINK_CHECK: each value handed out is read by itself as well; what differs goes to stderr every 5 s.
+static void
+check_input(void *self, uint64_t container, const vr_path_read *given)
+{
+	static __thread uint64_t checked, differ, at;
+	uint8_t value[INPUT_VALUE_SIZE] = {0};
+	vr_path_read one = {given->path, value, sizeof(value), 0, 0, 0, NULL};
+	real_read_path_batch(self, container, &one, 1);
+	checked++;
+	differ += one.tag != given->tag || one.error != given->error || one.required != given->required ||
+	          memcmp(value, given->buffer, sizeof(value)) != 0;
+	const uint64_t now = now_us();
+	if (now - at > 5000000) {
+		fprintf(stderr, "pico4-vrlink-compat: %llu inputs checked, %llu differed\n", (unsigned long long)checked,
+		        (unsigned long long)differ);
+		checked = differ = 0;
+		at = now;
+	}
+}
+
+static int32_t
+hook_read_path_batch(void *self, uint64_t container, vr_path_read *batch, uint32_t count)
+{
+	static __thread input_round rounds[2];
+	if (count != 1 || batch->size != INPUT_VALUE_SIZE || batch->buffer == NULL || batch->text != NULL || container == 0) {
+		return real_read_path_batch(self, container, batch, count);
+	}
+	input_round *r = NULL;
+	for (int i = 0; i < 2 && r == NULL; i++) {
+		if (rounds[i].container == container || rounds[i].container == 0) {
+			r = &rounds[i];
+		}
+	}
+	if (r == NULL) {
+		return real_read_path_batch(self, container, batch, count);
+	}
+	r->container = container;
+	// The packing keeps its order, so the next one asked for is the one after the last.
+	unsigned i = r->next < r->count && r->read[r->next].path == batch->path ? r->next : 0;
+	while (i < r->count && r->read[i].path != batch->path) {
+		i++;
+	}
+	const uint64_t now = now_us();
+	if (i == r->count) { // the first round finds out which there are
+		if (r->count == INPUT_PATHS) {
+			return real_read_path_batch(self, container, batch, count);
+		}
+		r->read[r->count] = (vr_path_read){batch->path, r->value[i], INPUT_VALUE_SIZE, 0, 0, 0, NULL};
+		r->fresh[r->count] = false;
+		r->missing[r->count++] = 1;
+	}
+	r->next = i + 1;
+	if (r->missing[i] == 0 && (!r->fresh[i] || now - r->at > INPUT_FRESH_US)) {
+		// The first of a round: all that are there, at once. SteamVR gives up at the first it cannot read and leaves
+		// the rest as they were, so those it did not get to are read by themselves, like one that is gone.
+		static __thread vr_path_read together[INPUT_PATHS];
+		unsigned n = 0;
+		memset(r->value, 0, r->count * sizeof(r->value[0])); // as the packing clears its own before each read
+		for (unsigned k = 0; k < r->count; k++) {
+			if (r->missing[k] == 0) {
+				together[n++] = (vr_path_read){r->read[k].path, r->value[k], INPUT_VALUE_SIZE, 0, 0, 0, NULL};
+			}
+		}
+		real_read_path_batch(self, container, together, n);
+		r->at = now;
+		for (unsigned k = 0, m = 0; k < r->count; k++) {
+			if (r->missing[k] == 0) {
+				r->read[k] = together[m++];
+				r->fresh[k] = r->read[k].tag != 0 && r->read[k].error == 0;
+				r->missing[k] = r->fresh[k] ? 0 : 1;
+			}
+		}
+	}
+	if (r->missing[i] != 0 && now - r->missing[i] > INPUT_MISSING_US) { // new, gone, or time to look again
+		vr_path_read one = {batch->path, r->value[i], INPUT_VALUE_SIZE, 0, 0, 0, NULL};
+		memset(r->value[i], 0, INPUT_VALUE_SIZE);
+		real_read_path_batch(self, container, &one, 1);
+		r->read[i] = one;
+		r->missing[i] = one.error == 0 && one.tag != 0 ? 0 : now;
+	}
+	r->fresh[i] = false;
+	if (r->missing[i] == 0) { // a failed read leaves the caller's buffer alone
+		memcpy(batch->buffer, r->value[i], INPUT_VALUE_SIZE);
+	}
+	batch->tag = r->read[i].tag;
+	batch->required = r->read[i].required;
+	batch->error = r->read[i].error;
+	static int check = -1;
+	if (check < 0) {
+		check = getenv("PICO4_VRLINK_CHECK") != NULL;
+	}
+	if (check) {
+		check_input(self, container, batch);
+	}
+	return batch->error;
 }
 
 //! The quaternion product @p a * @p b (w, x, y, z) into @p out.
@@ -395,6 +580,10 @@ VR_GetGenericInterface(const char *version, int32_t *error)
 		if (old != NULL) {
 			real_get_string_property = (vr_get_string_property)old;
 		}
+		old = patch_slot(iface, VR_SLOT_GET_CONTROLLER_STATE, (void *)hook_get_controller_state);
+		if (old != NULL) {
+			real_get_controller_state = (vr_get_controller_state)old;
+		}
 		g_system = iface;
 	} else if (strcmp(version, "IVRClientInternal_XXX") == 0) {
 		void *old = patch_slot(iface, VR_SLOT_GET_DRIVER_POSE, (void *)hook_get_driver_pose);
@@ -405,6 +594,10 @@ VR_GetGenericInterface(const char *version, int32_t *error)
 		void *old = patch_slot(iface, VR_SLOT_STRING_TO_HANDLE, (void *)hook_string_to_handle);
 		if (old != NULL) {
 			real_string_to_handle = (vr_string_to_handle)old;
+		}
+		old = patch_slot(iface, VR_SLOT_READ_PATH_BATCH, (void *)hook_read_path_batch);
+		if (old != NULL) {
+			real_read_path_batch = (vr_read_path_batch)old;
 		}
 	}
 	return iface;

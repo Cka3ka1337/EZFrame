@@ -10,8 +10,8 @@ url="https://github.com/ValveSoftware/openvr"
 license=(BSL-1.0)
 depends=(glibc)
 source=(pico4-vrlink-compat.c test_pico4_vrlink_compat.c)
-sha256sums=('eb7e4000ed51190b400d508a0967e52489acaf014507ed7290d209e9a998e10a'
-            '5b7feb2a4ce4be5d47ff943efb433747fb7f3e172937939a80206abdb94099b8')
+sha256sums=('e4b4cc765023be8b7c046c325e8134d735e01da0e88f72d8eaf8ea56a9936583'
+            'e6158a20c7a46ae720f2c2cf53578c0930421eb0f494a38f3b9a167b2a959b26')
 
 build() {
   ${CC:-cc} $CFLAGS -std=c11 -Wall -Wextra -Werror -fPIC -shared -fvisibility=hidden $LDFLAGS \

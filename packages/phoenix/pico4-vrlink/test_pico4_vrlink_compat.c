@@ -7,11 +7,13 @@
 #define _GNU_SOURCE
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 void *VR_GetGenericInterface(const char *version, int32_t *error);
 
@@ -75,6 +77,48 @@ get_driver_pose(void *self, uint32_t device, uint8_t *out)
 	return device;
 }
 
+//! IVRPaths' reads: input path n of container c holds {c, n, g_generation} under tag 33. The input g_missing is not
+//! there, and as in SteamVR the read stops at it: what comes after stays as it was.
+struct path_read
+{
+	uint64_t path;
+	void *buffer;
+	uint32_t size, tag, required;
+	int32_t error;
+	const char *text;
+};
+int g_batches, g_reads, g_states;
+uint64_t g_generation = 1, g_missing = 7;
+
+static int32_t
+read_path_batch(void *self, uint64_t container, struct path_read *batch, uint32_t count)
+{
+	(void)self;
+	g_batches++;
+	for (uint32_t i = 0; i < count; i++) {
+		g_reads++;
+		if (batch[i].path == g_missing) {
+			batch[i].error = 4;
+			return 4;
+		}
+		batch[i].error = 0;
+		const uint64_t value[3] = {container, batch[i].path, g_generation};
+		memcpy(batch[i].buffer, value, sizeof(value));
+		batch[i].tag = 33;
+		batch[i].required = sizeof(value);
+	}
+	return 0;
+}
+
+static bool
+get_controller_state(void *self, uint32_t device, void *state, uint32_t size)
+{
+	(void)self;
+	g_states++;
+	memset(state, 0x55, size);
+	return device == 1 || device == 2;
+}
+
 void *
 VR_GetGenericInterface(const char *version, int32_t *error)
 {
@@ -82,6 +126,8 @@ VR_GetGenericInterface(const char *version, int32_t *error)
 	if (g_system_table[28] == NULL) { // once: the layer write-protects the tables' pages then
 		g_system_table[28] = (void *)get_string;
 		g_paths_table[2] = (void *)string_to_handle;
+		g_paths_table[0] = (void *)read_path_batch;
+		g_system_table[37] = (void *)get_controller_state;
 		g_client_table[12] = (void *)get_driver_pose;
 	}
 	if (strcmp(version, "IVRSystem_026") == 0) {
@@ -99,7 +145,34 @@ typedef uint32_t (*get_string_fn)(void *, uint32_t, int32_t, char *, uint32_t, i
 typedef int32_t (*to_handle_fn)(void *, uint64_t *, const char *);
 typedef uint64_t (*get_pose_fn)(void *, uint32_t, uint8_t *);
 extern char g_last_path[256];
+extern int g_batches, g_reads, g_states;
+extern uint64_t g_generation, g_missing;
 static int g_failed;
+
+struct path_read
+{
+	uint64_t path;
+	void *buffer;
+	uint32_t size, tag, required;
+	int32_t error;
+	const char *text;
+};
+typedef int32_t (*read_paths_fn)(void *, uint64_t, struct path_read *, uint32_t);
+typedef bool (*get_state_fn)(void *, uint32_t, void *, uint32_t);
+
+//! One input read by itself, as the packing does; whether it is what the fake holds now.
+static bool
+input_is(void *paths, uint64_t container, uint64_t path, uint64_t generation)
+{
+	uint64_t value[9] = {0};
+	struct path_read one = {path, value, sizeof(value), 0, 0, 0, NULL};
+	(*(read_paths_fn **)paths)[0](paths, container, &one, 1);
+	if (path == g_missing) {
+		return one.error == 4 && one.tag == 0 && one.required == 0 && value[0] == 0;
+	}
+	return one.error == 0 && one.tag == 33 && one.required == 24 && value[0] == container && value[1] == path &&
+	       value[2] == generation && value[3] == 0;
+}
 
 static void
 expect(const char *what, const char *got, const char *want)
@@ -193,6 +266,79 @@ main(void)
 				g_failed = 1;
 			}
 		}
+	}
+	// The packing's reads: the first round learns the inputs, the next ones read them together, per controller, with
+	// what is there then, errors included; an input new to a round is read by itself.
+	for (int round = 0; round < 6; round++) {
+		g_generation++;
+		g_batches = g_reads = 0;
+		for (uint64_t container = 100; container < 102; container++) {
+			for (uint64_t p = 1; p <= 20; p++) {
+				if (!input_is(paths, container, p, g_generation)) {
+					fprintf(stderr, "FAIL round %d: input %d of %d\n", round, (int)p, (int)container);
+					g_failed = 1;
+				}
+			}
+		}
+		if (g_batches != (round == 0 ? 40 : 2) || g_reads != (round == 0 ? 40 : 38)) {
+			fprintf(stderr, "FAIL round %d: %d calls for %d reads\n", round, g_batches, g_reads);
+			g_failed = 1;
+		}
+	}
+	// Half a round, then a new one: what the first left over is not handed out later, nor after a millisecond.
+	input_is(paths, 100, 1, g_generation);
+	g_generation++;
+	usleep(2000);
+	if (!input_is(paths, 100, 5, g_generation) || !input_is(paths, 100, 1, g_generation) ||
+	    !input_is(paths, 100, 21, g_generation) || !input_is(paths, 102, 3, g_generation)) {
+		fprintf(stderr, "FAIL: an old value\n");
+		g_failed = 1;
+	}
+	// An input that goes, and one that comes: the rest of the round is right all the time.
+	for (int step = 0; step < 4; step++) {
+		static const uint64_t missing[4] = {5, 5, 0, 20};
+		g_missing = missing[step];
+		g_generation++;
+		if (step == 0 || step == 2) {
+			usleep(120000); // what is missing is looked at ten times a second
+		}
+		for (uint64_t p = 1; p <= 20; p++) {
+			if (!input_is(paths, 100, p, g_generation)) {
+				fprintf(stderr, "FAIL step %d: input %d with %d missing\n", step, (int)p, (int)g_missing);
+				g_failed = 1;
+			}
+		}
+	}
+	g_missing = 7;
+	// Any other read goes through as it is.
+	uint64_t two[2][9] = {{0}};
+	struct path_read pair[2] = {{1, two[0], 72, 0, 0, 0, NULL}, {2, two[1], 72, 0, 0, 0, NULL}};
+	g_batches = 0;
+	(*(read_paths_fn **)paths)[0](paths, 100, pair, 2);
+	if (g_batches != 1 || two[1][1] != 2 || two[1][2] != g_generation) {
+		fprintf(stderr, "FAIL: a batch of its own\n");
+		g_failed = 1;
+	}
+	// The legacy state: at once for anyone else, ten times a second for the packing (its type read comes right before).
+	uint8_t state[60];
+	g_states = 0;
+	int there = 0;
+	for (int i = 0; i < 50; i++) {
+		prop(system, 1, 7000, 1024);
+		there += (*(get_state_fn **)system)[37](system, 1, state, sizeof(state));
+	}
+	if (g_states > 3 || there != 50) {
+		fprintf(stderr, "FAIL packing state: %d calls, there %d times\n", g_states, there);
+		g_failed = 1;
+	}
+	g_states = 0;
+	const bool headset = (*(get_state_fn **)system)[37](system, 0, state, sizeof(state));
+	for (int i = 0; i < 10; i++) {
+		(*(get_state_fn **)system)[37](system, 2, state, sizeof(state));
+	}
+	if (g_states != 11 || headset || state[0] != 0x55) {
+		fprintf(stderr, "FAIL state: %d calls\n", g_states);
+		g_failed = 1;
 	}
 	if (!g_failed) {
 		printf("pico4-vrlink-compat: ok\n");
