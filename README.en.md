@@ -32,6 +32,8 @@ Each line measured on the same headset, before and after one change, at stock cl
 - **Lenses that stay put:** knocked by your nose, they move back by themselves.
 - **Recordings and photos** of everything the eye sees.
 - **Vive trackers** aligned to 2–5 mm ([kit](trackers/README.md), Russian).
+- **Hand tracking:** put the controllers down and your hands appear, in the headset's menu and in PC games, fingers included. You supply the neural nets from a Quest 2 firmware ([steps](hands/README.md), Russian).
+- **Decoder overclocking**, 444 to 664 MHz: a streamed frame is decoded in 4.3 ms instead of 6.1. Off after every start, needs a [kernel module](kernel/vdecboost/README.md) (Russian).
 - **Settings** that look like SteamVR's own, in English and Russian.
 
 <p align="center">
@@ -52,7 +54,7 @@ The full steps, with the one-time switch to development mode, are in [docs/build
 
 ## Not here yet
 
-Eye tracking (in the works), ready builds, other headsets. Hand tracking and overclocking run on our headset but are left out on purpose: the hands' neural nets come from another maker's firmware and are not ours to publish. The Updates page offers overpressure's versions, which replace these changes.
+Eye tracking (in the works), ready builds, other headsets. The Updates page offers overpressure's versions, which replace these changes.
 
 ## License
 

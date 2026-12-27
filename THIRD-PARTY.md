@@ -10,6 +10,8 @@
 | `packages/phoenix/pico4-extras/cJSON.c`, `cJSON.h` | [cJSON](https://github.com/DaveGamble/cJSON), © Dave Gamble и участники | MIT |
 | `packages/phoenix/pico4-extras/libdrm-pico4-scanout.patch` | заплатка к [libdrm](https://gitlab.freedesktop.org/mesa/drm) | MIT |
 | `kernel/` | заплатки к Linux из [overpressure/linux](https://github.com/overpressure/linux) | GPL-2.0-only |
+| `hands/engine/quest_engine-steamos.patch`, `dsp_engine.cpp` | заплатка и замена файла к [PicoHandEnhance](https://github.com/WolalaQAQ/PicoHandEnhance), © PicoHandEnhance contributors | MIT |
+| `kernel/vdecboost/` | модуль к Linux | GPL-2.0 |
 | `trackers/headset/pico4_slam_feed.h` | overpressure | BSL-1.0 |
 
-В репозитории нет файлов прошивки PICO, программ Valve, заводских калибровок и данных конкретных шлемов. Они попадают в систему с вашего собственного шлема и с серверов производителей во время установки.
+В репозитории нет файлов прошивки PICO, программ Valve, заводских калибровок и данных конкретных шлемов. Нет и нейросетей рук из прошивки Quest 2 (© Meta), и библиотек Qualcomm: скрипты в `hands/` готовят их на вашем компьютере, для вас одного. Файлы шлема попадают в систему с вашего собственного шлема и с серверов производителей во время установки.
