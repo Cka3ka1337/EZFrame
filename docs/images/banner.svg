@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 340" role="img" aria-label="EZFrame: SteamOS и SteamVR на PICO 4">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a0f14"/><stop offset="1" stop-color="#16202b"/></linearGradient>
+    <linearGradient id="hi" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4cb8ff"/><stop offset="1" stop-color="#1466d6"/></linearGradient>
+    <radialGradient id="lens" cx=".36" cy=".32" r=".8"><stop offset="0" stop-color="#5cc3ff"/><stop offset=".5" stop-color="#1a7fe0"/><stop offset="1" stop-color="#0b2a4d"/></radialGradient>
+    <radialGradient id="glow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#1a9fff" stop-opacity=".3"/><stop offset="1" stop-color="#1a9fff" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1280" height="340" rx="22" fill="url(#bg)"/>
+  <ellipse cx="258" cy="172" rx="290" ry="180" fill="url(#glow)"/>
+  <g>
+    <path d="M96 128c-26 6-40 22-40 44s14 38 40 44" fill="none" stroke="#3d4450" stroke-width="13" stroke-linecap="round"/>
+    <path d="M420 128c26 6 40 22 40 44s-14 38-40 44" fill="none" stroke="#3d4450" stroke-width="13" stroke-linecap="round"/>
+    <path d="M136 88h244c34 0 56 24 56 58v50c0 36-24 60-58 60h-46c-18 0-30-8-40-22l-8-11c-14-20-38-20-52 0l-8 11c-10 14-22 22-40 22h-46c-34 0-58-24-58-60v-50c0-34 22-58 56-58z" fill="#22272b" stroke="#4a535f" stroke-width="3"/>
+    <circle cx="178" cy="168" r="50" fill="#0a0f14"/><circle cx="338" cy="168" r="50" fill="#0a0f14"/>
+    <circle cx="178" cy="168" r="39" fill="url(#lens)"/><circle cx="338" cy="168" r="39" fill="url(#lens)"/>
+    <path d="M155 152a28 28 0 0 1 21-14" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="5" stroke-linecap="round"/>
+    <path d="M315 152a28 28 0 0 1 21-14" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <g font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif">
+    <text x="532" y="172" font-size="112" font-weight="700" letter-spacing="-3"><tspan fill="url(#hi)">EZ</tspan><tspan fill="#fff">Frame</tspan></text>
+    <rect x="538" y="198" width="76" height="6" rx="3" fill="#1a9fff"/>
+    <text x="536" y="248" font-size="32" fill="#c3cad3">SteamOS и SteamVR на PICO 4</text>
+    <text x="536" y="286" font-size="22" fill="#7d8794">Открыто. Без привязки к производителю.</text>
+  </g>
+</svg>
