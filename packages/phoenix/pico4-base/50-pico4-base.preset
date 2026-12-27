@@ -1,0 +1,9 @@
+# The units pico4-base starts with the system; overpressure-base and sm8250-base enable theirs.
+enable bluetooth.service
+enable pico4-splash.service
+enable pico4-zram-swap.service
+enable pico4-bt-firmware.service
+enable pico4-bt-address.service
+enable pico4-wlan-address.service
+enable pico4-panel-probe.service
+enable pico4-clock.service

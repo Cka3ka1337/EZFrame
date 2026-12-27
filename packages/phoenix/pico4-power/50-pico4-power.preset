@@ -1,0 +1,5 @@
+# The fan, the battery guard, the power key and the status LED run from the start.
+enable pico4-fan.service
+enable pico4-battery-guard.service
+enable pico4-powerkey.service
+enable pico4-status-led.service

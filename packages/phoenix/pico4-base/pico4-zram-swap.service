@@ -1,0 +1,20 @@
+# zram swap through the Frame's zram-generator (holo-zram-swap), as big as the RAM with zstd
+# (50-pico4-zram.conf; docs/userspace.md#memory). zram-generator's own swap unit has no PICO OS
+# priority, so its generator is masked and this unit runs the same setup, with the priority PICO
+# OS's script uses.
+[Unit]
+Description=Swap on zram, as big as the RAM
+DefaultDependencies=no
+Before=swap.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/system-generators/zram-generator --setup-device zram0
+ExecStart=/usr/bin/swapon --priority 32758 /dev/zram0
+ExecStop=/usr/bin/swapoff /dev/zram0
+ExecStop=/usr/lib/systemd/system-generators/zram-generator --reset-device zram0
+
+[Install]
+WantedBy=swap.target

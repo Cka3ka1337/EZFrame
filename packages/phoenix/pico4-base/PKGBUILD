@@ -1,0 +1,114 @@
+# The PICO 4's system around Valve's userspace, on overpressure-base and sm8250-base: preinit's PICO 4 hooks
+# (charger mode; PICO OS's firmware partitions, the head tracker's root and the boot splash), charger mode,
+# Wi-Fi and Bluetooth with their addresses from persist, the controllers' bias tables from persist, the wall
+# clock, the panel probe, zram swap and the PICO 4's policy files. The preset enables the services; the tests
+# run in the build.
+pkgname=pico4-base
+pkgver=2026.12.4
+pkgrel=1
+pkgdesc="PICO 4 system: preinit hooks (the way into the recovery), charger mode, Wi-Fi and Bluetooth addresses, clock, panel probe"
+arch=(any)
+url="https://github.com/overpressure/phoenix/tree/main/docs"
+license=(Unlicense)
+depends=(bash python systemd)
+backup=(etc/NetworkManager/conf.d/50-pico4-wifi-address.conf
+        etc/NetworkManager/conf.d/50-pico4-wifi-autoconnect.conf
+        etc/iwd/main.conf
+        etc/sysctl.d/50-pico4-console.conf
+        etc/sysctl.d/50-pico4-memory.conf
+        etc/systemd/coredump.conf.d/50-pico4-limit.conf)
+source=(50-pico4-wifi-address.conf
+        50-pico4-wifi-autoconnect.conf
+        main.conf
+        50-pico4-console.conf
+        50-pico4-memory.conf
+        50-pico4-zram.conf
+        50-pico4-limit.conf
+        10-pico4-wlan.link
+        pico4-bt-address.service
+        pico4-bt-firmware.service
+        pico4-charger.service
+        pico4-charger.target
+        pico4-clock.service
+        pico4-panel-probe.service
+        pico4-splash.service
+        pico4-wlan-address.service
+        pico4-zram-swap.service
+        sm8250-persist.service.d-50-pico4-controllers.conf
+        preinit-early.sh
+        preinit-mounted.sh
+        bt-address
+        bt-firmware
+        charger
+        clock
+        controller-tables
+        wlan-address
+        vrdevice_path
+        test_clock.py test_qca6390.py
+        test_charger.sh
+        test_recovery_key.sh
+        50-pico4-base.preset)
+sha256sums=('a4671220f5b6aa835752b9d43439895ab33fec8cb4ef6604b7675a447ebeee70'
+            '7824a2b49644845d9ec8328d8a274069d83b302c2408a12d4624515aefa5077a'
+            '7fbbc7e4ceca60160db6e03851e1f8984b456d6c8d3d3d1d073d428d15d9bc95'
+            'b55c33e9d11caea990a9ba2f6817a650b7be1d5c3de4b54787eb3865c3f16831'
+            '335e235d1c7ec9aaf434e07e5b9e8415077cb4c99088ee43765f58abc2d369dc'
+            'f37bebf116496cac778724b1270030c500559c54e7b828daff7b28cb4da8ac8a'
+            '571cbb4039945f1abb736e9b6ca275fc92cb55e68186a1666b2c38172973d596'
+            '4f3aa7563c3160df060a8e9cbdbf1f5e8997e339e0fe4cd6c9c16004a28f1ac8'
+            '211e4fef65f029df2692012ec458e7af83228c38bff7ac966ea2256014aa9ea4'
+            'ff30a2144d045e7176d7da9ddd4cee759141dcfec60d61e9b547bef73f0f3d86'
+            'e6385aadd2349b0f290bb1cf409c724a333ceecc53d153ef798701ddd9bbeed1'
+            '62247e0d50a752c0e11a0c0534732f5f9acbee6f766a555ca53cac925e75b7aa'
+            'f2789dbf9dac166502c7b3794fdfc53a28958fb66f4cabe683e67107acba78be'
+            'c1d8a9c8361af00c522e9f6edb410c795f2a984b38d45c71e9a4119a856c1c21'
+            '23da47842fe6b3a1ec7457f0a7ddd5c0c3f92aa2ff9e001e9cc4565ecc684b55'
+            '66b833cf8ae18a61fcf6b01070daf9b7b5518a9044bb3ac47bb4411cebec7ec9'
+            '945d7cf3c1ab04e8593929a33590f76c84661d0fdbc5c5b030ca5ba2146fc46c'
+            '13a95abbfe73427d2f0d0a5e139f55254f8ca46cf67f144e73b2b38d39902f1b'
+            '9565cf9006e1de069d96d9da69b7159f4d2a96dcaa26df68ef23a130ba23d705'
+            '6c9e7d15eaf9f48aeb6c6bfd2107c2960cd14b0a53f2b4f3e569f5f31fe7409b'
+            '6aa5a39edf0c61554068b9009f1739f77302f00acfa2b464b4ca2e1c4fa337b1'
+            '73df2eef1c75bac824d957997a34b7ff60cbf452fb232654b5e99e5fb537055b'
+            '2545e5662e2ee55e5eafa1135feab47586ff9e21807cca492322ae49f59d16a1'
+            'ebbbd0c3cc36a5eaf78c9f1cafa73526bb59d8959863933c904bbeb9da0eaff4'
+            'e71e1027affabf6b8a425d9961a2eede4cb677c7b11b2e8c145450d05e0493c9'
+            'c2b47f379380857cd47df25225bbba90268f6aaea75e6b97add802913c1be322'
+            'e1b7bf74abc4b10665eb3ccdd83ab43d050a432e834d870be9faef0fa3fe9152'
+            '55878f20ae9a671b8097681faa9001f81701e8095b72dd2f582e9c9f924d11ae'
+            '2b1d293a8b30e06617ac87ac16e2ab82b5d09a4f7fc4c4e7c7c86f193ee35474'
+            'ae94fd605c024946c86508864e15dfcebf04a0d14008913fe4f17c15ecce8e59'
+            '42e89d4c69d82e07b3a58854ad7f2fe9dacef3b3d8fa0f7e5a4a2641468fcad0'
+            'e144487e69f248d0aea93f1b90b0fa5f7e81069effd565760900f2cf4cce9d6e')
+
+build() {
+  python3 -B -m unittest test_clock test_qca6390
+  bash test_charger.sh
+  bash test_recovery_key.sh
+}
+
+package() {
+  install -Dm644 50-pico4-wifi-address.conf "$pkgdir/etc/NetworkManager/conf.d/50-pico4-wifi-address.conf"
+  install -Dm644 50-pico4-wifi-autoconnect.conf "$pkgdir/etc/NetworkManager/conf.d/50-pico4-wifi-autoconnect.conf"
+  install -Dm644 main.conf "$pkgdir/etc/iwd/main.conf"
+  install -Dm644 50-pico4-console.conf "$pkgdir/etc/sysctl.d/50-pico4-console.conf"
+  install -Dm644 50-pico4-memory.conf "$pkgdir/etc/sysctl.d/50-pico4-memory.conf"
+  install -Dm644 50-pico4-zram.conf "$pkgdir/usr/lib/systemd/zram-generator.conf.d/50-pico4.conf"
+  install -Dm644 50-pico4-limit.conf "$pkgdir/etc/systemd/coredump.conf.d/50-pico4-limit.conf"
+  install -Dm644 10-pico4-wlan.link "$pkgdir/usr/lib/systemd/network/10-pico4-wlan.link"
+  local unit
+  for unit in bt-address bt-firmware charger clock panel-probe splash wlan-address zram-swap; do
+    install -Dm644 "pico4-$unit.service" "$pkgdir/usr/lib/systemd/system/pico4-$unit.service"
+  done
+  install -Dm644 pico4-charger.target "$pkgdir/usr/lib/systemd/system/pico4-charger.target"
+  install -Dm644 sm8250-persist.service.d-50-pico4-controllers.conf \
+    "$pkgdir/usr/lib/systemd/system/sm8250-persist.service.d/50-pico4-controllers.conf"
+  install -Dm644 preinit-early.sh "$pkgdir/usr/lib/overpressure/preinit/early.d/50-pico4.sh"
+  install -Dm644 preinit-mounted.sh "$pkgdir/usr/lib/overpressure/preinit/mounted.d/50-pico4.sh"
+  local program
+  for program in bt-address bt-firmware charger clock controller-tables wlan-address; do
+    install -Dm755 "$program" "$pkgdir/usr/libexec/pico4/$program"
+  done
+  install -Dm755 vrdevice_path "$pkgdir/usr/local/bin/vrdevice_path"
+  install -Dm644 50-pico4-base.preset -t "$pkgdir/usr/lib/systemd/system-preset"
+}
