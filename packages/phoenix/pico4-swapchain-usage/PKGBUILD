@@ -12,7 +12,7 @@ license=(Unlicense)
 depends=(glibc vulkan-icd-loader)
 makedepends=(vulkan-headers)
 source=(pico4-swapchain-usage.c VkLayer_PICO4_swapchain_usage.json)
-sha256sums=('05ff0c3cb3ab24cdd2a78aea76daf079e096c22d6484fc9b742f0467bd103d62'
+sha256sums=('0e3ef767e03005249b113936b5200aa3722ba67ae6d195db1c8b94c96ba85a42'
             '951970081844f1ddceac3ed0fbfd58f23b40db81ff11a62b08cd506ea1fa4856')
 
 build() {

@@ -17,14 +17,24 @@
  * a head turn. The layer publishes the lead for the driver in SteamVR, which predicts its poses that
  * much further, for the real vblank.
  *
+ * With PICO4_VSYNC_LEAD_MIN_US the lead varies: that value while the cameras' room view is off, so
+ * that a frame reaches the display sooner, and PICO4_VSYNC_LEAD_US while SteamVR asks for the room
+ * view (pico4_roomview.h), whose passes need the time. It glides between the two. A number in
+ * $XDG_RUNTIME_DIR/pico4-display-lead-force (microseconds) overrides both, for measurements.
+ *
  * And it clears the depth buffer of the compositor's lens distortion pass only in the frames that
  * use it (PICO4_LAZY_DEPTH_CLEAR=1): while a game shows, none does, and the clear is half of the
  * compositor's GPU time.
+ *
+ * And its render thread keeps one core (PICO4_RENDER_CPU=N) instead of moving among three: the game's
+ * busiest thread then finds another one.
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -54,6 +64,7 @@ struct device
 	bool has_read;
 	bool published;                          //!< This device's swapchain published the lead.
 	uint64_t last_count, last_ns, period_ns; //!< The newest vblank, and the time between them.
+	uint64_t told[2];                        //!< The newest count and time the client was told.
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -91,6 +102,7 @@ create_swapchain(VkDevice device,
 	PFN_vkCreateSwapchainKHR next = d != NULL ? d->next_create_swapchain : NULL;
 	if (d != NULL && is_compositor()) {
 		d->published = true;
+		d->told[0] = 0;
 	}
 	pthread_mutex_unlock(&lock);
 	if (next == NULL) {
@@ -124,10 +136,37 @@ now_ns(void)
 }
 
 static uint64_t
+env_us(const char *name, uint64_t missing)
+{
+	const char *value = getenv(name);
+	return value != NULL && is_compositor() ? strtoull(value, NULL, 10) * 1000 : missing;
+}
+
+#define LEAD_CHECK_NS 100000000u      // How often the room view's state is read and the lead published.
+#define LEAD_HOLD_NS 3000000000u      // The room view's lead stays this long after it.
+#define LEAD_MAX_NS 8000000u          // Below a refresh, or a tick would precede the vblank before.
+#define ROOMVIEW "/dev/shm/pico4-roomview" // PICO4_ROOMVIEW_PATH
+#define ROOMVIEW_MAGIC 0x32575652344f4350ull
+#define ROOMVIEW_PRODUCER_AT 344 // offsetof(struct pico4_roomview, producer_ns), then requested
+
+static struct
+{
+	bool ready, varies;
+	uint64_t full, least, now, target; //!< PICO4_VSYNC_LEAD_US, PICO4_VSYNC_LEAD_MIN_US, applied, wanted.
+	uint64_t check_ns, step_ns, camera_ns, published;
+} lead;
+
+static uint64_t
 vsync_lead_ns(void)
 {
-	const char *value = getenv("PICO4_VSYNC_LEAD_US");
-	return value != NULL && is_compositor() ? strtoull(value, NULL, 10) * 1000 : 0;
+	if (!lead.ready) {
+		lead.full = env_us("PICO4_VSYNC_LEAD_US", 0);
+		lead.least = env_us("PICO4_VSYNC_LEAD_MIN_US", lead.full);
+		lead.varies = lead.least < lead.full && lead.full <= LEAD_MAX_NS;
+		lead.now = lead.target = lead.full;
+		lead.ready = true;
+	}
+	return lead.now;
 }
 
 /*! For the driver in SteamVR: the lead applied here, removed with the device (docs/session.md). */
@@ -135,8 +174,8 @@ static void
 lead_publish(bool on)
 {
 	const char *dir = getenv("XDG_RUNTIME_DIR");
-	uint64_t lead = vsync_lead_ns();
-	if (dir == NULL || lead == 0) {
+	uint64_t applied = vsync_lead_ns();
+	if (dir == NULL || lead.full == 0) {
 		return;
 	}
 	char path[PATH_MAX], tmp[PATH_MAX + 4];
@@ -148,10 +187,79 @@ lead_publish(bool on)
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
 	FILE *f = fopen(tmp, "we");
 	if (f != NULL) {
-		fprintf(f, "%llu\n", (unsigned long long)(lead / 1000));
+		fprintf(f, "%llu\n", (unsigned long long)(applied / 1000));
 		if (fclose(f) == 0) {
 			rename(tmp, path);
+			lead.published = applied;
 		}
+	}
+}
+
+//! Whether SteamVR asks for the room view; also when that cannot be read, as the full lead always works.
+static bool
+room_view_requested(void)
+{
+	struct { int64_t producer_ns; uint32_t requested, format; } state = {0, 1, 0};
+	uint64_t magic = 0;
+	int fd = open(ROOMVIEW, O_RDONLY | O_CLOEXEC);
+	bool read_all = fd >= 0 && pread(fd, &magic, sizeof(magic), 0) == (ssize_t)sizeof(magic) &&
+	                magic == ROOMVIEW_MAGIC &&
+	                pread(fd, &state, sizeof(state), ROOMVIEW_PRODUCER_AT) == (ssize_t)sizeof(state);
+	if (fd >= 0) {
+		close(fd);
+	}
+	return !read_all || state.requested != 0;
+}
+
+static bool
+lead_forced(uint64_t *ns)
+{
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	char path[PATH_MAX];
+	unsigned long long us = 0;
+	if (dir == NULL) {
+		return false;
+	}
+	snprintf(path, sizeof(path), "%s/pico4-display-lead-force", dir);
+	FILE *f = fopen(path, "re");
+	bool ok = f != NULL && fscanf(f, "%llu", &us) == 1 && us * 1000 <= LEAD_MAX_NS;
+	if (f != NULL) {
+		fclose(f);
+	}
+	*ns = us * 1000;
+	return ok;
+}
+
+//! Once a frame, under the lock: follow the room view, 10 ms a second up and 2 ms a second down.
+static void
+lead_update(void)
+{
+	vsync_lead_ns();
+	if (!lead.varies) {
+		return;
+	}
+	uint64_t now = now_ns();
+	uint64_t passed = lead.step_ns != 0 && now - lead.step_ns < LEAD_CHECK_NS ? now - lead.step_ns : 0;
+	lead.step_ns = now;
+	if (lead.target > lead.now) {
+		uint64_t step = passed / 100;
+		lead.now = lead.target - lead.now > step ? lead.now + step : lead.target;
+	} else {
+		uint64_t step = passed / 500;
+		lead.now = lead.now - lead.target > step ? lead.now - step : lead.target;
+	}
+	if (now - lead.check_ns < LEAD_CHECK_NS) {
+		return;
+	}
+	lead.check_ns = now;
+	if (room_view_requested()) {
+		lead.camera_ns = now;
+	}
+	bool camera = lead.camera_ns != 0 && now - lead.camera_ns < LEAD_HOLD_NS;
+	uint64_t forced = 0;
+	lead.target = lead_forced(&forced) ? forced : camera ? lead.full : lead.least;
+	if (lead.now != lead.published) {
+		lead_publish(true);
 	}
 }
 
@@ -176,14 +284,21 @@ early_counter(struct device *d, VkDevice device, VkSwapchainKHR swapchain, uint6
 	d->last_count = raw[0];
 	d->last_ns = raw[1];
 	uint64_t period = d->period_ns != 0 ? d->period_ns : PERIOD_NS;
-	uint64_t lead = vsync_lead_ns();
-	if (now_ns() >= raw[1] + period - lead) {
+	uint64_t early = vsync_lead_ns();
+	if (now_ns() >= raw[1] + period - early) {
 		value[0] = raw[0] + 1;
-		value[1] = raw[1] + period - lead;
+		value[1] = raw[1] + period - early;
 	} else {
 		value[0] = raw[0];
-		value[1] = raw[1] - lead;
+		value[1] = raw[1] - early;
 	}
+	// A shrinking lead moves the tick later: one already told stays.
+	if (value[0] + 1 == d->told[0]) {
+		value[0] = d->told[0];
+		value[1] = d->told[1];
+	}
+	d->told[0] = value[0];
+	d->told[1] = value[1];
 	return VK_SUCCESS;
 }
 
@@ -203,12 +318,15 @@ wait_for_new_count(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, 
 	uint64_t passed = 0;
 	bool first = true;
 	for (;;) {
-		uint64_t value[2] = {0, 0};
+		uint64_t value[2] = {0, 0}, period = PERIOD_NS;
 		pthread_mutex_lock(&lock);
 		struct device *d = find_device(device);
 		bool has_read = d != NULL && d->has_read;
 		uint64_t read_count = has_read ? d->read_count : 0;
 		VkResult result = has_read ? early_counter(d, device, swapchain, value) : VK_SUCCESS;
+		if (has_read && d->period_ns != 0) {
+			period = d->period_ns;
+		}
 		pthread_mutex_unlock(&lock);
 		if (!has_read || result != VK_SUCCESS) {
 			return VK_SUCCESS;
@@ -220,10 +338,16 @@ wait_for_new_count(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, 
 		if (value[0] > passed) {
 			return VK_SUCCESS;
 		}
-		if (now_ns() - start >= timeout) {
+		uint64_t now = now_ns(), waited = now - start, tick = value[1] + period;
+		if (waited >= timeout) {
 			return VK_TIMEOUT;
 		}
-		const struct timespec pause = {0, POLL_NS};
+		// One sleep to the next tick, whose time is known, and short ones should it come late.
+		uint64_t rest = tick > now + POLL_NS && tick - now <= period ? tick - now : POLL_NS;
+		if (rest > timeout - waited) {
+			rest = timeout - waited;
+		}
+		const struct timespec pause = {0, (long)rest};
 		nanosleep(&pause, NULL);
 	}
 }
@@ -276,12 +400,53 @@ wait_for_present2(VkDevice device, VkSwapchainKHR swapchain, const VkPresentWait
 	return result == VK_SUCCESS ? wait_for_new_count(device, swapchain, info->timeout, blocked) : result;
 }
 
+/*!
+ * SteamVR lets its render thread move among cores 4 to 6, and as a real-time thread it takes the one
+ * it wakes on from whatever runs there. VRChat's main thread, which needs a big core all the time, lost
+ * one to it or to the kernel's workers behind it five hundred times a second. The scheduler sees the
+ * time a core gives to real-time threads: with the render thread always on the same one, the game's
+ * thread stayed on the others, and the compositor's frames were ready 0.4 ms sooner as well.
+ *
+ * For the thread that paces the frames, if it is a real-time one, and only to a core that SteamVR
+ * gave it. Looked at again now and then, as SteamVR sets the thread's cores itself.
+ */
+#define RENDER_CPU_CHECK_NS 5000000000u
+
+static void
+render_cpu_keep(void)
+{
+	static int cpu = -2; // Not read yet; -1 for none.
+	static uint64_t checked;
+	if (cpu == -2) {
+		const char *value = is_compositor() ? getenv("PICO4_RENDER_CPU") : NULL;
+		char *end = NULL;
+		long n = value != NULL ? strtol(value, &end, 10) : -1;
+		cpu = value != NULL && end != value && *end == '\0' && n >= 0 && n < CPU_SETSIZE ? (int)n : -1;
+	}
+	uint64_t now = now_ns();
+	if (cpu < 0 || (checked != 0 && now - checked < RENDER_CPU_CHECK_NS)) {
+		return;
+	}
+	checked = now;
+	int policy = sched_getscheduler(0) & ~SCHED_RESET_ON_FORK;
+	cpu_set_t set;
+	if ((policy != SCHED_RR && policy != SCHED_FIFO) || sched_getaffinity(0, sizeof(set), &set) != 0 ||
+	    CPU_COUNT(&set) < 2 || !CPU_ISSET(cpu, &set)) {
+		return;
+	}
+	CPU_ZERO(&set);
+	CPU_SET(cpu, &set);
+	(void)sched_setaffinity(0, sizeof(set), &set);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 get_counter(VkDevice device, VkSwapchainKHR swapchain, VkSurfaceCounterFlagBitsEXT counter, uint64_t *value)
 {
 	uint64_t early[2] = {0, 0};
 	pthread_mutex_lock(&lock);
 	struct device *d = find_device(device);
+	lead_update();
+	render_cpu_keep();
 	VkResult result = d != NULL && d->next_get_counter != NULL ? early_counter(d, device, swapchain, early)
 	                                                           : VK_ERROR_DEVICE_LOST;
 	if (result == VK_SUCCESS) {
