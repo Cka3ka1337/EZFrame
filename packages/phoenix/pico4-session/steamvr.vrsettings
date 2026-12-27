@@ -86,6 +86,10 @@
 		"enablePerfOverlay" : false,
 		"quality" : 2
 	},
+	"steam.app.438100" : {
+		"additionalFramesToPredict" : 1,
+		"framesToThrottle" : 0
+	},
 	"steamvr" : {
 		"activateMultipleDrivers" : false,
 		"allowDashboardAutoLaunchWithSteamVRHome" : true,
