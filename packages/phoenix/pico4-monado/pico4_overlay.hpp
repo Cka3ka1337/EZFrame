@@ -12,7 +12,9 @@
 
 #include <cairo/cairo.h>
 #include <dlfcn.h>
+#include <link.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
@@ -188,9 +190,86 @@ struct Gpu
 	VkCommandBuffer commands = VK_NULL_HANDLE;
 };
 
+/*!
+ * SteamVR's client library gives every program that hands it Vulkan images a 64 MB ring for uploads
+ * of its own, all of it in RAM from the first image on. These programs' images never go through it
+ * (texture_upload copies them), so it gets 1 MB here: in this process's memory only, and only if
+ * each of the five places that know its size is there once, exactly as it was. With a SteamVR that
+ * changed them the ring has 64 MB again. The library makes a buffer for what does not fit in.
+ */
+inline bool
+small_upload_ring()
+{
+#ifdef __aarch64__
+	struct Text
+	{
+		uint32_t *words;
+		size_t count;
+	} text{};
+	dl_iterate_phdr(
+	    [](dl_phdr_info *info, size_t, void *out) {
+		    const char *name = strrchr(info->dlpi_name, '/');
+		    if (name == nullptr || strcmp(name, "/vrclient.so") != 0) {
+			    return 0;
+		    }
+		    for (int i = 0; i < info->dlpi_phnum; i++) {
+			    const auto &p = info->dlpi_phdr[i];
+			    if (p.p_type == PT_LOAD && (p.p_flags & PF_X) != 0) {
+				    *static_cast<Text *>(out) = {reinterpret_cast<uint32_t *>(info->dlpi_addr + p.p_vaddr),
+				                                 (size_t)p.p_memsz / 4};
+			    }
+		    }
+		    return 1;
+	    },
+	    &text);
+	static constexpr struct
+	{
+		uint32_t before, is, after, after_mask, becomes;
+	} kPlaces[] = {
+	    {0x52800023, 0x52a08002, 0x94000000, 0xfc000000, 0x52a00202}, // mov w2, #size; bl (create it)
+	    {0xf940ac3a, 0x52a08000, 0x6b0002ff, 0xffffffff, 0x52a00200}, // mov w0, #size; cmp (asked for)
+	    {0xf9429661, 0x12006420, 0x1ac20814, 0xffffffff, 0x12004c20}, // and w0, w1, #size - 1
+	    {0x0b170283, 0x52a08002, 0x6b02007f, 0xffffffff, 0x52a00202}, // mov w2, #size; cmp (its end)
+	    {0x8b374335, 0xd2a08016, 0x14000000, 0xfc000000, 0xd2a00216}, // mov x22, #size (oldest use + size)
+	};
+	constexpr size_t kCount = sizeof(kPlaces) / sizeof(kPlaces[0]);
+	uint32_t *found[kCount] = {};
+	for (size_t i = 1; i + 1 < text.count; i++) {
+		for (size_t k = 0; k < kCount; k++) {
+			const auto &p = kPlaces[k];
+			if (text.words[i] != p.is || text.words[i - 1] != p.before || (text.words[i + 1] & p.after_mask) != p.after) {
+				continue;
+			}
+			if (found[k] != nullptr) {
+				return false;
+			}
+			found[k] = &text.words[i];
+		}
+	}
+	const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+	for (uint32_t *word : found) {
+		if (word == nullptr ||
+		    mprotect((void *)((uintptr_t)word & ~(page - 1)), page, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+			return false;
+		}
+	}
+	for (size_t k = 0; k < kCount; k++) {
+		*found[k] = kPlaces[k].becomes;
+		__builtin___clear_cache((char *)found[k], (char *)(found[k] + 1));
+	}
+	for (uint32_t *word : found) {
+		mprotect((void *)((uintptr_t)word & ~(page - 1)), page, PROT_READ | PROT_EXEC);
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
 inline bool
 gpu_create(Gpu &g, vr::IVRCompositor *compositor, const char *application)
 {
+	(void)small_upload_ring();
 	char names[4096] = "";
 	compositor->GetVulkanInstanceExtensionsRequired(names, sizeof(names));
 	const std::vector<std::string> instance_words = split_words(names);

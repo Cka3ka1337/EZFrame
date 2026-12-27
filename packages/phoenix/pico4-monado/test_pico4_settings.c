@@ -23,8 +23,8 @@ static int failures;
 int
 main(void)
 {
-	// The tab's home and its four pages.
-	EXPECT(PICO4_SETTINGS_HOME == 0 && PICO4_SETTINGS_PAGES == 5);
+	// The tab's home and its eight pages.
+	EXPECT(PICO4_SETTINGS_HOME == 0 && PICO4_SETTINGS_PAGES == 9);
 
 	// The About page's versions: the image's version file, and a package's from pacman's database.
 	char v[64];

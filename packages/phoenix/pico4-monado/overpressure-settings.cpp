@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BSL-1.0
 /*
  * overpressure-settings: Overpressure Settings, a tab in SteamVR's dashboard (docs/session.md#settings)
- * for what the PICO 4 cannot do the Steam Frame's way, in the overpressure client's look
- * (pico4_ui.hpp): a home with the headset and a tile for each page, each page with its way back.
+ * for what the PICO 4 cannot do the Steam Frame's way, laid out and coloured as SteamVR's own settings
+ * (pico4_ui.hpp): the pages in a list at the side, always one press away, the page beside it.
  *
  * - Lens distance. The lenses have no wheel, and SteamVR shows the IPD when it changes but has no
  *   control that sets it: a slider, buttons for half a millimetre, the thumbstick (left and right),
@@ -41,6 +41,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -68,16 +69,19 @@ constexpr double kBothShown = 3.0;
 //! The controls, as their boxes register while a page draws (pico4_ui_hits.h).
 enum Id
 {
-	kBack = 1,
-	kTileLenses,
+	kTileLenses = 1, //!< the side list's rows
 	kTileControllers,
+	kTileClarity,
+	kTileSofa,
+	kTileFloor,
+	kTileClocks,
 	kTileUpdates,
 	kTileAbout,
-	kHeaderUpdate,
 	kLensMinus,
 	kLensPlus,
 	kLensSlider,
 	kLensWarning,
+	kLensKeep,
 	kPreset0,
 	kPairLeft = kPreset0 + PICO4_PANEL_PRESETS,
 	kPairRight,
@@ -87,6 +91,87 @@ enum Id
 	kUnpairConfirm,
 	kUpdateAction,
 	kFrontClose,
+	kBackground,
+	kNight,
+	kSofaMark,
+	kSofaShow,
+	kSofaFill, //!< The furniture's fill
+	kFloorMeasure,
+	kFloorUp,
+	kFloorDown,
+	kFloorUndo,
+	kHandsOn,
+	kHandsAlways,
+	kHandsBones,
+	kClarity0,
+	kPredict0 = kClarity0 + 5,
+	kClockMinus0 = kPredict0 + 7,
+	kClockPlus0 = kClockMinus0 + 4,
+	kClocksApply = kClockPlus0 + 4,
+	kClocksStock,
+};
+
+//! The picture sizes offered, in percent of the panel's side (monado-steamvr-scanout.patch); 100 is off.
+constexpr int kClarity[] = {100, 90, 85, 75, 70};
+constexpr int kClarityCount = sizeof(kClarity) / sizeof(kClarity[0]);
+static_assert(kClarityCount == 5, "kPredict0 follows the sizes' controls");
+//! The head pose's lead offered, ms (pico4_hmd.c takes it up within a second).
+constexpr int kPredict[] = {0, 3, 6, 9, 12, 15, 18};
+constexpr int kPredictCount = sizeof(kPredict) / sizeof(kPredict[0]);
+static_assert(kPredictCount == 7, "kClockMinus0 follows the leads' controls");
+
+/*!
+ * The clocks' limits offered, MHz, 0 ends each list. The preset is a file of the user's
+ * (~/.config/pico4-clocks, the four numbers); pico4-clocks.service, as root, checks it against the
+ * same lists, puts it in force when asked and says what runs (/run/pico4-clocks.state). Every start is stock.
+ */
+struct Clock
+{
+	const char *key;
+	int stock;
+	int steps[12];
+};
+constexpr int kClockCount = 4;
+constexpr Clock kClocks[kClockCount] = {
+    {"clocks_decoder", 444, {444, 480, 500, 532, 564, 580, 600, 620, 640, 664}},
+    {"clocks_big", 1958, {1382, 1574, 1766, 1958, 2054, 2150, 2246, 2342, 2419}},
+    {"clocks_prime", 1977, {1401, 1632, 1862, 1977, 2073, 2265, 2457, 2649, 2841}},
+    {"clocks_gpu", 587, {305, 400, 441, 490, 525, 587}},
+};
+enum Heat
+{
+	kHeatCpu,
+	kHeatGpu,
+	kHeatDecoder,
+	kHeatBattery,
+	kHeatCount
+};
+
+struct Clocks
+{
+	int preset[kClockCount] = {444, 1958, 1977, 587};
+	int running[kClockCount] = {444, 1958, 1977, 587};
+	std::string state; //!< stock, on, wait (for the decoder to be free), hot; empty: the service does not answer
+	double heat[kHeatCount] = {};
+	int rpm = 0;
+	bool failed = false;
+	double next = 0; //!< when to read again
+};
+
+struct Clarity
+{
+	int chosen = 100;  //!< for the next start
+	int running = 100; //!< read when this panel started, with SteamVR
+	bool failed = false;
+	int predict = 6;        //!< The head pose's lead, ms.
+	bool night = false;     //!< The night view (pico-night.service) runs.
+	int sofa = -1;          //!< The sofa's outline (pico-sofa.service): -1 off, 0 not marked yet, 1 marked, 2 being marked.
+	bool sofa_fill = true;  //!< The furniture is filled, not only outlined.
+	int floor = 0;          //!< The floor from a controller (pico-sofa): -1 no program, 0 nothing yet, 1 waits, 2 set, 3 gave up.
+	double floor_mm = 0;    //!< How far it moved, up positive, mm.
+	double floor_next = 0;  //!< When to read it again.
+	bool hands_on = true, hands_always = false, hands_bones = false; //!< Hand tracking (pico-hands-view).
+	bool background = true; //!< SteamVR's surroundings (steamvr.environmentMode), switched live
 };
 
 struct Lenses
@@ -104,6 +189,13 @@ struct Lenses
 	bool confirmed = false; //!< Its box is ticked: closer than 62 mm goes, until the page closes.
 	double drag_from = 0;   //!< Where the slider's drag started; 0: no drag.
 	double slider_x0 = 0, slider_x1 = 1; //!< The slider's ends, as last drawn.
+	bool keep = true;       //!< Lenses knocked away (by the nose) are moved back.
+	double wanted = 0;      //!< Where they belong: the last distance chosen, by any program.
+	timespec moved_at = {}; //!< pico4-lens's announcement of it that was read last.
+	bool returning = false; //!< The move running only brings them back.
+	bool placed = false;    //!< The first distance read has been compared with it.
+	double returns_from = 0, next_return = 0; //!< The ten minutes counted, and the earliest next one.
+	int returns = 0;        //!< How many in them.
 };
 
 struct Controllers
@@ -214,11 +306,13 @@ struct About
 
 struct State
 {
-	enum pico4_settings_page page = PICO4_SETTINGS_HOME;
+	enum pico4_settings_page page = PICO4_SETTINGS_LENSES;
 	Lenses lens;
 	Controllers ctl;
 	Updates up;
 	About about;
+	Clarity clarity;
+	Clocks clocks;
 	struct pico4_hits hits;       //!< the tab's controls, as last drawn
 	struct pico4_hits front_hits; //!< the panel in front's
 	int hover = PICO4_HIT_NONE, pressed = PICO4_HIT_NONE;
@@ -233,12 +327,328 @@ constexpr double kAnimation = 1.0 / 15;
 constexpr int kAboutRows = 6;
 
 std::string
-presets_path()
+clarity_path()
+{
+	return home_path("/.config") + "/pico4-scanout";
+}
+
+int
+read_clarity()
+{
+	int percent = 100;
+	FILE *f = fopen(clarity_path().c_str(), "re");
+	if (f != nullptr) {
+		if (fscanf(f, "%d", &percent) != 1 || percent < 50 || percent > 100) {
+			percent = 100;
+		}
+		fclose(f);
+	}
+	return percent;
+}
+
+//! Keep @p percent for the next start: the driver reads the file; without it the picture is the panel's size.
+bool
+write_clarity(int percent)
+{
+	const std::string path = clarity_path(), part = path + ".new";
+	if (percent == 100) {
+		return unlink(path.c_str()) == 0 || errno == ENOENT;
+	}
+	mkdir(home_path("/.config").c_str(), 0755);
+	FILE *f = fopen(part.c_str(), "we");
+	if (f == nullptr) {
+		return false;
+	}
+	const bool written = fprintf(f, "%d\n", percent) > 0;
+	return (fclose(f) == 0) && written && rename(part.c_str(), path.c_str()) == 0;
+}
+
+//! Keep the surroundings on or off for the next starts: the image's settings step turns them on at each one.
+bool
+write_background(bool on)
+{
+	const std::string path = home_path("/.config") + "/pico4-background";
+	mkdir(home_path("/.config").c_str(), 0755);
+	FILE *f = fopen(path.c_str(), "we");
+	if (f == nullptr) {
+		return false;
+	}
+	const bool written = fprintf(f, "%d\n", on ? 1 : 0) > 0;
+	return fclose(f) == 0 && written;
+}
+
+//! The head pose's lead in force, ms: the file's, else what SteamVR's unit sets (6 here).
+int
+read_predict()
+{
+	int ms = 6;
+	FILE *f = fopen((home_path("/.config") + "/pico4-predict").c_str(), "re");
+	if (f != nullptr) {
+		if (fscanf(f, "%d", &ms) != 1) {
+			ms = 6;
+		}
+		fclose(f);
+	}
+	return ms;
+}
+
+bool
+write_predict(int ms)
+{
+	const std::string path = home_path("/.config") + "/pico4-predict", part = path + ".new";
+	mkdir(home_path("/.config").c_str(), 0755);
+	FILE *f = fopen(part.c_str(), "we");
+	if (f == nullptr) {
+		return false;
+	}
+	const bool written = fprintf(f, "%d\n", ms) > 0;
+	return fclose(f) == 0 && written && rename(part.c_str(), path.c_str()) == 0;
+}
+
+std::string
+runtime_path(const char *name)
+{
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	return std::string(dir != nullptr ? dir : "/run/user/1000") + "/" + name;
+}
+
+//! What pico-sofa says of itself while it runs.
+int
+read_sofa()
+{
+	int state = -1;
+	if (FILE *f = fopen(runtime_path("pico-sofa.state").c_str(), "re")) {
+		if (fscanf(f, "%d", &state) != 1) {
+			state = -1;
+		}
+		fclose(f);
+	}
+	return state;
+}
+
+//! The floor's state and how far it moved, as pico-sofa writes them.
+void
+read_floor(Clarity &c)
+{
+	c.floor = -1;
+	c.floor_mm = 0;
+	if (FILE *f = fopen(runtime_path("pico-floor.state").c_str(), "re")) {
+		if (fscanf(f, "%d %lf", &c.floor, &c.floor_mm) != 2) {
+			c.floor = -1;
+		}
+		fclose(f);
+	}
+}
+
+//! Ask pico-sofa for something about the floor: "measure", "undo", or millimetres up.
+void
+ask_floor(const char *what)
+{
+	const std::string path = runtime_path("pico-floor.req"), part = path + ".new";
+	if (FILE *f = fopen(part.c_str(), "we")) {
+		fputs(what, f);
+		if (fclose(f) == 0) {
+			rename(part.c_str(), path.c_str());
+		}
+	}
+}
+
+//! The furniture's fill: "0" in this file is off (pico-sofa reads it, SteamVR's room setup window switches it too).
+std::string
+sofa_fill_path()
+{
+	const char *home = getenv("HOME");
+	return std::string(home != nullptr ? home : "/home/steamos") + "/.config/pico4-sofa-fill";
+}
+
+bool
+read_sofa_fill()
+{
+	int on = 1;
+	if (FILE *f = fopen(sofa_fill_path().c_str(), "re")) {
+		if (fscanf(f, "%d", &on) != 1) {
+			on = 1;
+		}
+		fclose(f);
+	}
+	return on != 0;
+}
+
+//! Hand tracking's switches, a number in a file each (pico-hands-view reads them every second).
+constexpr const char *kHandsFile = "/.config/pico4-hands", *kHandsAlwaysFile = "/.config/pico4-hands-always",
+                     *kHandsBonesFile = "/.config/pico4-hands-bones";
+
+bool
+read_switch(const char *file, bool unset)
+{
+	int on = unset ? 1 : 0;
+	if (FILE *f = fopen(home_path(file).c_str(), "re")) {
+		if (fscanf(f, "%d", &on) != 1) {
+			on = unset ? 1 : 0;
+		}
+		fclose(f);
+	}
+	return on != 0;
+}
+
+void
+flip_switch(const char *file, bool &value)
+{
+	if (FILE *f = fopen(home_path(file).c_str(), "we")) {
+		fprintf(f, "%d\n", value ? 0 : 1);
+		if (fclose(f) == 0) {
+			value = !value;
+		}
+	}
+}
+
+std::string
+clocks_path()
+{
+	return home_path("/.config") + "/pico4-clocks";
+}
+
+void
+read_clocks_preset(Clocks &q)
+{
+	int v[kClockCount];
+	FILE *f = fopen(clocks_path().c_str(), "re");
+	if (f == nullptr) {
+		return;
+	}
+	if (fscanf(f, "%d %d %d %d", &v[0], &v[1], &v[2], &v[3]) == kClockCount) {
+		for (int i = 0; i < kClockCount; i++) {
+			for (const int step : kClocks[i].steps) {
+				if (step != 0 && step == v[i]) {
+					q.preset[i] = step;
+				}
+			}
+		}
+	}
+	fclose(f);
+}
+
+bool
+write_clocks_preset(const Clocks &q)
+{
+	const std::string path = clocks_path(), part = path + ".new";
+	mkdir(home_path("/.config").c_str(), 0755);
+	FILE *f = fopen(part.c_str(), "we");
+	if (f == nullptr) {
+		return false;
+	}
+	const bool written = fprintf(f, "%d %d %d %d\n", q.preset[0], q.preset[1], q.preset[2], q.preset[3]) > 0;
+	return fclose(f) == 0 && written && rename(part.c_str(), path.c_str()) == 0;
+}
+
+//! Ask the service for the preset ("apply") or for the stock clocks ("stock").
+bool
+ask_clocks(const char *what)
+{
+	const std::string path = runtime_path("pico4-clocks.req"), part = path + ".new";
+	FILE *f = fopen(part.c_str(), "we");
+	if (f == nullptr) {
+		return false;
+	}
+	const bool written = fprintf(f, "%s\n", what) > 0;
+	return fclose(f) == 0 && written && rename(part.c_str(), path.c_str()) == 0;
+}
+
+//! What runs, by the service, and the heat, by the kernel's sensors (the hottest of each kind).
+void
+read_clocks(Clocks &q)
+{
+	q.state.clear();
+	struct stat st;
+	const char *state_file = "/run/pico4-clocks.state";
+	if (FILE *f = fopen(state_file, "re")) {
+		char word[16];
+		int v[kClockCount];
+		// Written every second: an old one is a service that stopped.
+		if (fstat(fileno(f), &st) == 0 && time(nullptr) - st.st_mtime < 10 &&
+		    fscanf(f, "%15s %d %d %d %d", word, &v[0], &v[1], &v[2], &v[3]) == 1 + kClockCount) {
+			q.state = word;
+			for (int i = 0; i < kClockCount; i++) {
+				q.running[i] = v[i];
+			}
+		}
+		fclose(f);
+	}
+	for (double &h : q.heat) {
+		h = 0;
+	}
+	for (int z = 0; z < 64; z++) {
+		const std::string dir = "/sys/class/thermal/thermal_zone" + std::to_string(z);
+		char type[64] = "";
+		long milli = 0;
+		FILE *f = fopen((dir + "/type").c_str(), "re");
+		if (f == nullptr) {
+			break;
+		}
+		const bool named = fscanf(f, "%63s", type) == 1;
+		fclose(f);
+		const int kind = !named                              ? -1
+		                 : strncmp(type, "cpu", 3) == 0      ? kHeatCpu
+		                 : strncmp(type, "gpu", 3) == 0      ? kHeatGpu
+		                 : strncmp(type, "video", 5) == 0    ? kHeatDecoder
+		                 : strncmp(type, "battery", 7) == 0  ? kHeatBattery
+		                                                     : -1;
+		if (kind < 0 || (f = fopen((dir + "/temp").c_str(), "re")) == nullptr) {
+			continue;
+		}
+		if (fscanf(f, "%ld", &milli) == 1) {
+			q.heat[kind] = std::max(q.heat[kind], milli / 1000.0);
+		}
+		fclose(f);
+	}
+	q.rpm = 0;
+	if (FILE *f = fopen("/run/pico4-fan/state.json", "re")) {
+		char text[1024];
+		const size_t n = fread(text, 1, sizeof(text) - 1, f);
+		text[n] = '\0';
+		fclose(f);
+		if (const char *at = strstr(text, "\"rpm\":")) {
+			q.rpm = atoi(at + 6);
+		}
+	}
+}
+
+//! Whether the night view runs: it keeps this file while it does.
+bool
+night_on()
+{
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	return access((std::string(dir != nullptr ? dir : "/run/user/1000") + "/pico-night.on").c_str(), F_OK) == 0;
+}
+
+//! The lens settings' file @p name.
+std::string
+lens_path(const char *name)
 {
 	const std::string config = home_path("/.config"), dir = config + "/pico4-lens";
 	mkdir(config.c_str(), 0755);
 	mkdir(dir.c_str(), 0755);
-	return dir + "/presets";
+	return dir + "/" + name;
+}
+
+std::string
+presets_path()
+{
+	return lens_path("presets");
+}
+
+//! The number in the lens settings' file @p name, @p none without one.
+double
+lens_number(const char *name, double none)
+{
+	double v = none;
+	if (FILE *f = fopen(lens_path(name).c_str(), "re")) {
+		if (fscanf(f, "%lf", &v) != 1) {
+			v = none;
+		}
+		fclose(f);
+	}
+	return v;
 }
 
 // -- Reading what the About page and the home show -----------------------------------------------------
@@ -317,7 +727,7 @@ flavour_name(const std::string &key)
 // -- Lenses ---------------------------------------------------------------------------------------------
 
 void
-start_move(Lenses &l, double mm)
+start_move(Lenses &l, double mm, bool back = false)
 {
 	if (l.mover > 0) {
 		l.pending = mm;
@@ -329,6 +739,9 @@ start_move(Lenses &l, double mm)
 	if (pid == 0) {
 		int null = open("/dev/null", O_WRONLY);
 		dup2(null, 1);
+		if (back) {
+			setenv("PICO4_LENS_QUIET", "1", 1); // no new place: SteamVR need not hear of it
+		}
 		execlp("pico4-lens", "pico4-lens", "set", value, (char *)nullptr);
 		_exit(127);
 	}
@@ -337,6 +750,7 @@ start_move(Lenses &l, double mm)
 		return;
 	}
 	l.mover = pid;
+	l.returning = back;
 	l.target = mm;
 	l.message = nullptr;
 }
@@ -353,6 +767,75 @@ request_move(Lenses &l, double from, double mm)
 	}
 }
 
+//! The lenses belong at @p mm from now on, in the next session too.
+void
+keep_at(Lenses &l, double mm)
+{
+	l.wanted = std::min(PICO4_PANEL_MM_MAX, std::max(PICO4_PANEL_MM_MIN, mm));
+	if (FILE *f = fopen(lens_path("wanted").c_str(), "we")) {
+		fprintf(f, "%.2f\n", l.wanted);
+		fclose(f);
+	}
+}
+
+//! pico4-lens says where it moves the lenses (pico4-lens.moved), whoever ran it: they belong there now.
+void
+follow_moves(Lenses &l)
+{
+	const std::string path = runtime_path("pico4-lens.moved");
+	struct stat st;
+	if (stat(path.c_str(), &st) != 0 ||
+	    (st.st_mtim.tv_sec == l.moved_at.tv_sec && st.st_mtim.tv_nsec == l.moved_at.tv_nsec)) {
+		return;
+	}
+	l.moved_at = st.st_mtim;
+	double mm = 0;
+	if (FILE *f = fopen(path.c_str(), "re")) {
+		if (fscanf(f, "%lf", &mm) == 1 && fabs(mm - l.wanted) >= 0.01) {
+			keep_at(l, mm);
+		}
+		fclose(f);
+	}
+}
+
+/*!
+ * The driver found the lenses away from their place without a move (pico4-lens.knocked holds where): move them
+ * back. A nose that keeps pressing wins: at most four times in ten minutes, ten seconds apart. Closer than
+ * 62 mm they never move by themselves unless the warning is accepted, and lenses more than 3 mm away were
+ * put there by something else.
+ */
+void
+return_knocked(Lenses &l, double now, bool busy)
+{
+	const std::string path = runtime_path("pico4-lens.knocked");
+	FILE *f = fopen(path.c_str(), "re");
+	if (f == nullptr) {
+		return;
+	}
+	double at = 0;
+	const bool read = fscanf(f, "%lf", &at) == 1;
+	fclose(f);
+	unlink(path.c_str());
+	follow_moves(l);
+	const double off = fabs(at - l.wanted);
+	if (read && l.wanted > 0 && off > 3) {
+		keep_at(l, at);
+		return;
+	}
+	if (!read || !l.keep || busy || l.mover > 0 || now < l.next_return || l.wanted <= 0 || off < 0.3 ||
+	    (l.wanted < PICO4_PANEL_MM_CLOSE && !l.confirmed)) {
+		return;
+	}
+	if (now - l.returns_from > 600) {
+		l.returns_from = now;
+		l.returns = 0;
+	}
+	l.next_return = now + (++l.returns >= 4 ? 600 : 10);
+	start_move(l, l.wanted, true);
+	printf("overpressure-settings: the lenses were knocked to %.2f mm, back to %.2f\n", at, l.wanted);
+	fflush(stdout);
+}
+
 //! True when the move ended in this call.
 bool
 reap_mover(Lenses &l)
@@ -363,8 +846,12 @@ reap_mover(Lenses &l)
 	}
 	l.mover = -1;
 	if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
-		l.message = "lens_not_reached";
+		l.message = l.returning ? nullptr : "lens_not_reached";
 	}
+	if (l.returning && l.pending <= 0) {
+		l.target = 0; // back where they were: the distance shown has not changed
+	}
+	l.returning = false;
 	if (l.pending > 0) {
 		const double next = l.pending;
 		l.pending = 0;
@@ -428,160 +915,464 @@ updates_part(const char *part)
 
 // -- Drawing ------------------------------------------------------------------------------------------
 
-constexpr double kColX = 80, kColW = PICO4_SETTINGS_W - 2 * kColX; //!< a page's column
-constexpr double kContentY = kTopbarH + 24;
+/*
+ * The frame is SteamVR's settings': the pages in a list at the side, always there, so that each is one press
+ * away; the page beside it, its name on top, its rows in cards.
+ */
+constexpr double kNavW = 330, kNavRowH = 60, kNavTop = 134;
+constexpr double kColX = kNavW + 44, kColW = PICO4_SETTINGS_W - kColX - 44; //!< a page's column
+constexpr double kContentY = 108, kCardPad = 28, kCardGap = 16, kCtlH = 60;
 
-//! The home: the headset with its facts (and a waiting update), a tile for each page, the controllers' state.
-void
-draw_home(cairo_t *c, const Frame &f, const State &s, const Texts &t)
+struct NavRow
 {
-	topbar(c, f, t.our("settings_title"), "", PICO4_HIT_NONE, kIcons, "");
-	const double x = 64, y = kTopbarH + 32, art = 104;
-	headset_art(c, x, y, art);
-	set(c, kText);
-	pico4_text::line(c, "PICO 4", x + art + 28, y + 4, 520, 40, true);
-	std::string facts = flavour_name(s.about.flavour);
-	if (!s.about.release.empty()) {
-		facts += "  \xC2\xB7  " + s.about.release;
+	int id;
+	enum pico4_settings_page page;
+	Icon icon;
+	const char *key;
+};
+constexpr NavRow kNavRows[] = {
+    {kTileLenses, PICO4_SETTINGS_LENSES, kLenses, "nav_lenses"},
+    {kTileClarity, PICO4_SETTINGS_CLARITY, kEye, "clarity_title"},
+    {kTileControllers, PICO4_SETTINGS_CONTROLLERS, kController, "controllers_title"},
+    {kTileSofa, PICO4_SETTINGS_SOFA, kSofa, "sofa_title"},
+    {kTileFloor, PICO4_SETTINGS_FLOOR, kFloor, "floor_title"},
+    {kTileClocks, PICO4_SETTINGS_CLOCKS, kGauge, "clocks_title"},
+    {kTileUpdates, PICO4_SETTINGS_UPDATES, kDownload, "updates_title"},
+    {kTileAbout, PICO4_SETTINGS_ABOUT, kInfo, "about_title"},
+};
+
+//! The list row that opens @p page.
+int
+nav_id(enum pico4_settings_page page)
+{
+	for (const NavRow &row : kNavRows) {
+		if (row.page == page) {
+			return row.id;
+		}
 	}
-	if (shown_mm(s.lens) > 0) {
-		char mm[32];
-		snprintf(mm, sizeof(mm), "  \xC2\xB7  %.1f mm", shown_mm(s.lens));
-		facts += mm;
+	return kTileLenses;
+}
+
+//! The list of pages: a dot where one wants attention (an update waiting, a controller missing), the release under the name.
+void
+draw_nav(cairo_t *c, const Frame &f, const State &s, const Texts &t)
+{
+	set(c, kNav);
+	cairo_rectangle(c, 0, 0, kNavW, f.h);
+	cairo_fill(c);
+	set(c, kWhite);
+	pico4_text::line(c, "Overpressure", 30, 34, kNavW - 44, 32, false);
+	std::string facts = "PICO 4";
+	if (!s.about.release.empty()) {
+		facts += "  \xC2\xB7  " + s.about.release.substr(0, s.about.release.find(".dev")); // a build's date is on the About page
 	}
 	set(c, kMuted);
-	pico4_text::line(c, facts, x + art + 28, y + 62, 560, kSmall, false);
-	if (update_waits(s.up.status) && s.up.status.version[0] != '\0') {
-		const std::string label = fill(t.our("updates_update_to"), s.up.status.version);
-		const double bw = text_width(c, label, kButtonText, true) + 28 + 12 + 64;
-		button(c, f, kHeaderUpdate, f.w - 64 - bw, y + (art - kButtonH) / 2, bw, label, kUpdate, kUp);
-	}
-	// The tiles.
-	const struct
-	{
-		int id;
-		Icon icon;
-		const char *key;
-	} tiles[] = {{kTileLenses, kLenses, "setup_ipd_title"},
-	             {kTileControllers, kController, "controllers_title"},
-	             {kTileUpdates, kDownload, "updates_title"},
-	             {kTileAbout, kInfo, "about_title"}};
-	const double ty = y + art + 48, th = 200, gap = 24, tw = (f.w - 2 * x - 3 * gap) / 4;
-	for (int i = 0; i < 4; i++) {
-		const double tx = x + i * (tw + gap);
-		const bool hover = f.hover == tiles[i].id || f.pressed == tiles[i].id;
-		fill_box(c, tx, ty, tw, th, kTileR, hover ? kHover : kPanel);
-		if (hover) {
-			hover_ring(c, tx, ty, tw, th, kTileR);
+	pico4_text::line(c, facts, 30, 78, kNavW - 44, 19, false);
+	double y = kNavTop;
+	for (const NavRow &row : kNavRows) {
+		if (row.page == PICO4_SETTINGS_UPDATES) {
+			y += 18; // the headset's own pages, apart
 		}
-		chip(c, tiles[i].icon, tx + (tw - 72) / 2, ty + 36, 72, kSurface, kText);
-		set(c, kText);
-		pico4_text::draw(c, t.our(tiles[i].key), tx + 12, ty + 128, tw - 24, kButtonText, true, pico4_text::kCenter);
-		if (tiles[i].id == kTileUpdates && update_waits(s.up.status)) {
-			cairo_arc(c, tx + tw - 30, ty + 30, 14, 0, 2 * M_PI);
-			set(c, kUpdateBg);
+		const bool here = s.page == row.page, hover = f.hover == row.id || f.pressed == row.id;
+		if (here || hover) {
+			set(c, kSelected, here ? 1 : 0.5);
+			cairo_rectangle(c, 0, y, kNavW, kNavRowH);
 			cairo_fill(c);
-			line_mid(c, "1", tx + tw - 35, ty + 30, 20, 18, true, kUpdateText);
 		}
-		pico4_hits_add(f.hits, tiles[i].id, tx, ty, tw, th);
-	}
-	// The controllers' state, in a line under them.
-	if (s.ctl.known) {
-		const bool both = s.ctl.left && s.ctl.right;
-		const double ly = ty + th + 40;
-		cairo_arc(c, x + 6, ly, 6, 0, 2 * M_PI);
-		set(c, both ? kGreen : kOrange);
-		cairo_fill(c);
-		line_mid(c, t.our(both ? "home_controllers_both" : "home_controller_missing"), x + 24, ly, 700, kSmall, false, kMuted);
+		const Rgb ink = here ? kWhite : kNavText;
+		icon(c, row.icon, 28, y + (kNavRowH - 28) / 2, 28, here ? kWhite : kMuted);
+		// A long name (some languages) takes two lines.
+		const std::string name = t.our(row.key);
+		const bool wants = (row.page == PICO4_SETTINGS_UPDATES && update_waits(s.up.status)) ||
+		                   (row.page == PICO4_SETTINGS_CONTROLLERS && s.ctl.known && !(s.ctl.left && s.ctl.right));
+		const double tx = 74, tw = kNavW - tx - (wants ? 42 : 14);
+		const double size = text_width(c, name, 23, here) > tw ? 19 : 23;
+		const double th = pico4_text::draw(c, name, tx, 0, tw, size, here, pico4_text::kStart, true);
+		set(c, ink);
+		pico4_text::draw(c, name, tx, y + (kNavRowH - th) / 2, tw, size, here);
+		if (wants) {
+			cairo_new_path(c);
+			cairo_arc(c, kNavW - 24, y + kNavRowH / 2, 7, 0, 2 * M_PI);
+			set(c, row.page == PICO4_SETTINGS_UPDATES ? kBlue : kOrange);
+			cairo_fill(c);
+		}
+		pico4_hits_add(f.hits, row.id, 0, y, kNavW, kNavRowH);
+		y += kNavRowH;
 	}
 }
 
-//! The lens distance: the distance large, the warning's room, −, the slider and +; then the presets.
+//! The page's name, and at the right what the thumbstick does there.
+void
+page_title(cairo_t *c, const Frame &f, const std::string &title, Icon hint_icon = kIcons, const std::string &hint = "")
+{
+	const double right = f.w - 44, mid = 62;
+	double hint_w = 0;
+	if (!hint.empty()) {
+		hint_w = text_width(c, hint, 20, false);
+		line_mid(c, hint, right - hint_w, mid, hint_w + 2, 20, false, kMuted);
+		icon(c, hint_icon, right - hint_w - 34, mid - 12, 24, kMuted);
+		hint_w += 60;
+	}
+	const double room = right - hint_w - kColX;
+	line_mid(c, title, kColX, mid, room, text_width(c, title, 36, true) > room ? 28 : 36, true, kWhite);
+}
+
+//! A row with a switch at its end.
+struct SwitchRow
+{
+	int id;
+	const char *title, *text;
+	bool on;
+};
+
+//! Rows of switches in one card at @p y, each as high as its words; the whole row is the switch. Returns the card's height.
+double
+switch_rows(cairo_t *c, const Frame &f, const Texts &t, double y, const SwitchRow *rows, int count)
+{
+	const double text_w = kColW - 2 * kCardPad - kSwitchW - 32;
+	double heights[8], total = 0;
+	for (int i = 0; i < count; i++) {
+		heights[i] = 16 + 34 + pico4_text::draw(c, t.our(rows[i].text), 0, 0, text_w, 20, false, pico4_text::kStart, true) + 18;
+		total += heights[i];
+	}
+	group(c, kColX, y, kColW, total);
+	double ry = y;
+	for (int i = 0; i < count; i++) {
+		const SwitchRow &row = rows[i];
+		const bool hover = f.hover == row.id || f.pressed == row.id;
+		if (hover) {
+			fill_box(c, kColX, ry, kColW, heights[i], kGroupR, kHover);
+		}
+		if (i > 0) {
+			row_line(c, kColX + kCardPad, ry, kColW - 2 * kCardPad);
+		}
+		set(c, kText);
+		pico4_text::line(c, t.our(row.title), kColX + kCardPad, ry + 14, text_w, 25, false);
+		set(c, kMuted);
+		pico4_text::draw(c, t.our(row.text), kColX + kCardPad, ry + 50, text_w, 20, false);
+		toggle(c, kColX + kColW - kCardPad - kSwitchW, ry + heights[i] / 2, row.on, hover);
+		pico4_hits_add(f.hits, row.id, kColX, ry, kColW, heights[i]);
+		ry += heights[i];
+	}
+	return total;
+}
+
+//! The lens distance: the distance large, −, the slider and +; the presets; the warning's room under them.
 void
 draw_lenses(cairo_t *c, const Frame &f, State &s, const Texts &t)
 {
 	Lenses &l = s.lens;
-	topbar(c, f, t.our("setup_ipd_title"), t.our("settings_title"), kBack, kStick, t.our("thumb_lr"));
-	const double shown = shown_mm(l);
-	const double gy = kContentY, gh = 304, pad = 32;
+	page_title(c, f, t.our("setup_ipd_title"), kStick, t.our("thumb_lr"));
+	const double shown = shown_mm(l), pad = kCardPad, inner_w = kColW - 2 * pad;
+	const double gy = kContentY, gh = 236;
 	group(c, kColX, gy, kColW, gh);
 	char value[32];
 	snprintf(value, sizeof(value), shown > 0 ? "%.1f" : "\xE2\x80\x94", shown);
 	const bool close = shown > 0 && shown < PICO4_PANEL_MM_CLOSE;
-	set(c, close ? kOrange : kText);
-	pico4_text::line(c, value, kColX + pad, gy + 18, 300, 60, true);
-	const double vw = text_width(c, value, 60, true);
+	set(c, close ? kOrange : kWhite);
+	pico4_text::line(c, value, kColX + pad, gy + 18, 260, 60, false);
+	const double vw = text_width(c, value, 60, false);
 	set(c, kMuted);
-	pico4_text::line(c, "mm", kColX + pad + vw + 12, gy + 46, 80, 28, false);
-	// The room for the warning, or the range (or a failure): nothing moves when it shows.
-	const double slot_y = gy + 96, slot_h = 104, inner_w = kColW - 2 * pad;
-	if (l.warning) {
-		const bool hover = f.hover == kLensWarning || f.pressed == kLensWarning;
-		fill_box(c, kColX + pad, slot_y, inner_w, slot_h, 16, kWarnBg);
-		pico4_overlay::rounded(c, kColX + pad + 0.5, slot_y + 0.5, inner_w - 1, slot_h - 1, 16);
-		set(c, hover ? kWarnHeading : kWarnLine);
-		cairo_set_line_width(c, hover ? 2 : 1);
-		cairo_stroke(c);
-		set(c, kWarnText);
-		pico4_text::line(c, t.our("lens_close_short"), kColX + pad + 20, slot_y + 12, inner_w - 40, kSmall, false);
-		tick_box(c, kColX + pad + 20, slot_y + 54, 34, l.confirmed, kWarnHeading);
-		line_mid(c, t.our("lens_closer"), kColX + pad + 68, slot_y + 71, inner_w - 90, kSmall, true, kWarnHeading);
-		pico4_hits_add(f.hits, kLensWarning, kColX + pad, slot_y, inner_w, slot_h);
-	} else {
-		const bool failed = l.message != nullptr;
-		set(c, failed ? kBadText : kMuted);
-		pico4_text::draw(c, t.our(failed ? l.message : "setup_ipd_range"), kColX + pad, slot_y + 36, inner_w, kSmall, false);
-	}
+	pico4_text::line(c, t.our("unit_mm"), kColX + pad + vw + 12, gy + 47, 80, 26, false);
+	// The range (or a failure) beside it: nothing moves when it shows.
+	const double note_x = kColX + pad + 300, note_w = kColW - pad - 300 - pad;
+	const std::string note = t.our(l.message != nullptr ? l.message : "setup_ipd_range");
+	const double note_h = pico4_text::draw(c, note, note_x, 0, note_w, 21, false, pico4_text::kStart, true);
+	set(c, l.message != nullptr ? kBadText : kMuted);
+	pico4_text::draw(c, note, note_x, gy + 56 - note_h / 2, note_w, 21, false);
 	// −, the slider (the range below 62 mm marked) and +.
-	const double ry = slot_y + slot_h + 8, bx1 = kColX + kColW - pad - kButtonH;
-	button(c, f, kLensMinus, kColX + pad, ry, kButtonH, "", kSecondary, kMinus);
-	button(c, f, kLensPlus, bx1, ry, kButtonH, "", kSecondary, kPlus);
-	l.slider_x0 = kColX + pad + kButtonH + 40;
-	l.slider_x1 = bx1 - 40;
-	const double mid = ry + kButtonH / 2, sw = l.slider_x1 - l.slider_x0;
-	fill_box(c, l.slider_x0, mid - 4, sw, 8, 4, kTrack);
-	fill_box(c, l.slider_x0, mid + 10, pico4_panel_slider_x(PICO4_PANEL_MM_CLOSE, l.slider_x0, l.slider_x1) - l.slider_x0, 4,
-	         2, kOrange);
+	const double ry = gy + 112, bx1 = kColX + kColW - pad - kCtlH;
+	button(c, f, kLensMinus, kColX + pad, ry, kCtlH, "", kSecondary, kMinus, kIcons, true, kCtlH);
+	button(c, f, kLensPlus, bx1, ry, kCtlH, "", kSecondary, kPlus, kIcons, true, kCtlH);
+	l.slider_x0 = kColX + pad + kCtlH + 36;
+	l.slider_x1 = bx1 - 36;
+	const double mid = ry + kCtlH / 2, sw = l.slider_x1 - l.slider_x0;
+	const double warn_x = pico4_panel_slider_x(PICO4_PANEL_MM_CLOSE, l.slider_x0, l.slider_x1);
+	fill_box(c, l.slider_x0, mid - 5, sw, 10, 5, kTrack);
+	fill_box(c, l.slider_x0, mid - 5, warn_x - l.slider_x0, 10, 5, kWarnLine);
+	const struct
+	{
+		double mm;
+		const char *label;
+	} marks[] = {{58, "58"}, {PICO4_PANEL_MM_CLOSE, "62"}, {72, "72"}};
+	for (const auto &m : marks) {
+		const double mx = pico4_panel_slider_x(m.mm, l.slider_x0, l.slider_x1);
+		set(c, kMuted);
+		pico4_text::draw(c, m.label, mx - 30, mid + 34, 60, 18, false, pico4_text::kCenter);
+	}
 	if (shown > 0) {
 		const double knob = pico4_panel_slider_x(shown, l.slider_x0, l.slider_x1);
-		fill_box(c, l.slider_x0, mid - 4, knob - l.slider_x0, 8, 4, kBlue);
 		const bool hover = f.hover == kLensSlider || f.pressed == kLensSlider;
-		cairo_arc(c, knob, mid, hover ? 23 : 20, 0, 2 * M_PI);
+		fill_box(c, l.slider_x0, mid - 5, knob - l.slider_x0, 10, 5, close ? kOrange : kBlue);
+		cairo_arc(c, knob, mid, hover ? 21 : 18, 0, 2 * M_PI);
 		set(c, kWhite);
 		cairo_fill(c);
 	}
-	pico4_hits_add(f.hits, kLensSlider, l.slider_x0 - 20, ry, sw + 40, kButtonH);
+	pico4_hits_add(f.hits, kLensSlider, l.slider_x0 - 20, ry, sw + 40, kCtlH);
 	// The presets, for people taking turns.
-	// Tiles of their own height: the page's room below stays free (a longer text has it).
-	const double tile_h = 132, py = gy + gh + 24, ph = 58 + tile_h + 22;
+	const double tile_h = 112, py = gy + gh + kCardGap, ph = 56 + tile_h + 24, tgap = 12;
 	group(c, kColX, py, kColW, ph);
-	group_label(c, t.our("lens_people"), kColX + pad, py + 22, inner_w);
-	const double tgap = 16, tw = (kColW - 2 * 24 - 3 * tgap) / 4, tile_y = py + 58, text_y = tile_y + 14;
+	group_label(c, t.our("lens_people"), kColX + pad, py + 20, inner_w);
+	const double tw = (inner_w - 3 * tgap) / 4, tile_y = py + 56;
 	for (int i = 0; i < PICO4_PANEL_PRESETS; i++) {
-		const double tx = kColX + 24 + i * (tw + tgap);
+		const double tx = kColX + pad + i * (tw + tgap);
 		const int id = kPreset0 + i;
 		const bool here = l.presets[i] > 0 && shown > 0 && fabs(l.presets[i] - shown) < 0.15;
 		const bool hover = f.hover == id || f.pressed == id;
-		fill_box(c, tx, tile_y, tw, tile_h, 18, here ? kSelected : hover ? kButtonHover : kSurface);
-		if (hover) {
-			hover_ring(c, tx, tile_y, tw, tile_h, 18);
+		fill_box(c, tx, tile_y, tw, tile_h, kButtonR, here || hover ? kSelected : kSurface);
+		if (here) {
+			fill_box(c, tx + tw / 2 - 18, tile_y + tile_h - 7, 36, 3, 1.5, kBlue);
 		}
 		char number[8];
 		snprintf(number, sizeof(number), "%d", i + 1);
-		set(c, kMuted);
-		pico4_text::draw(c, fill(t.our("lens_preset"), number), tx + 8, text_y + 10, tw - 16, 20, false, pico4_text::kCenter);
+		set(c, here ? kText : kMuted);
+		pico4_text::draw(c, fill(t.our("lens_preset"), number), tx + 6, tile_y + 14, tw - 12, 19, false, pico4_text::kCenter);
 		if (l.pressed_preset == i && l.stored) {
 			set(c, kGoodText);
-			pico4_text::draw(c, t.our("lens_stored"), tx + 8, text_y + 40, tw - 16, 26, true, pico4_text::kCenter);
+			pico4_text::draw(c, t.our("lens_stored"), tx + 6, tile_y + 50, tw - 12, 24, true, pico4_text::kCenter);
 		} else if (l.presets[i] > 0) {
 			snprintf(number, sizeof(number), "%.1f", l.presets[i]);
-			set(c, kText);
-			pico4_text::draw(c, number, tx + 8, text_y + 38, tw - 16, 30, true, pico4_text::kCenter);
+			set(c, here ? kWhite : kText);
+			pico4_text::draw(c, number, tx + 6, tile_y + 46, tw - 12, 32, false, pico4_text::kCenter);
 		} else {
 			set(c, kMuted);
-			pico4_text::draw(c, t.our("lens_hold"), tx + 8, text_y + 44, tw - 16, 20, false, pico4_text::kCenter);
+			pico4_text::draw(c, t.our("lens_hold"), tx + 6, tile_y + 46, tw - 12, 18, false, pico4_text::kCenter);
 		}
 		pico4_hits_add(f.hits, id, tx, tile_y, tw, tile_h);
+	}
+	if (l.warning) {
+		const double wy = py + ph + kCardGap, wh = 104;
+		const bool hover = f.hover == kLensWarning || f.pressed == kLensWarning;
+		fill_box(c, kColX, wy, kColW, wh, kGroupR, kWarnBg);
+		pico4_overlay::rounded(c, kColX + 1, wy + 1, kColW - 2, wh - 2, kGroupR);
+		set(c, hover ? kWarnHeading : kWarnLine);
+		cairo_set_line_width(c, 2);
+		cairo_stroke(c);
+		set(c, kWarnText);
+		pico4_text::line(c, t.our("lens_close_short"), kColX + pad, wy + 14, inner_w, 21, false);
+		tick_box(c, kColX + pad, wy + 54, 32, l.confirmed, kWarnHeading);
+		line_mid(c, t.our("lens_closer"), kColX + pad + 46, wy + 70, inner_w - 60, 22, true, kWarnHeading);
+		pico4_hits_add(f.hits, kLensWarning, kColX, wy, kColW, wh);
+	} else {
+		const SwitchRow keep[] = {{kLensKeep, "lens_keep", "lens_keep_text", l.keep}};
+		switch_rows(c, f, t, py + ph + kCardGap, keep, 1);
+	}
+}
+
+//! The picture: its size in the headset's own games, what is shown around it, and how far ahead the head is predicted.
+void
+draw_clarity(cairo_t *c, const Frame &f, const State &s, const Texts &t)
+{
+	const Clarity &q = s.clarity;
+	page_title(c, f, t.our("clarity_title"));
+	const double pad = kCardPad, inner_w = kColW - 2 * pad;
+	double y = kContentY;
+	const double text_h = pico4_text::draw(c, t.our("clarity_text"), 0, 0, inner_w, 20, false, pico4_text::kStart, true);
+	const double seg_y = 54 + text_h + 14, gh = seg_y + kCtlH + 46;
+	group(c, kColX, y, kColW, gh);
+	set(c, kText);
+	pico4_text::line(c, t.our("clarity_label"), kColX + pad, y + 16, inner_w, 25, false);
+	set(c, kMuted);
+	pico4_text::draw(c, t.our("clarity_text"), kColX + pad, y + 52, inner_w, 20, false);
+	std::string labels[kClarityCount > kPredictCount ? kClarityCount : kPredictCount];
+	int chosen = -1;
+	for (int i = 0; i < kClarityCount; i++) {
+		labels[i] = std::to_string(kClarity[i]) + " %";
+		chosen = q.chosen == kClarity[i] ? i : chosen;
+	}
+	segments(c, f, kClarity0, labels, kClarityCount, chosen, kColX + pad, y + seg_y, inner_w, kCtlH);
+	const char *note = q.failed ? "clarity_failed" : q.chosen != q.running ? "clarity_restart" : "clarity_running";
+	set(c, q.failed ? kBadText : q.chosen != q.running ? kOrange : kMuted);
+	pico4_text::line(c, t.our(note), kColX + pad, y + seg_y + kCtlH + 11, inner_w, 19, false);
+	y += gh + kCardGap;
+	const SwitchRow rows[] = {{kBackground, "background_title", "background_text", q.background},
+	                          {kNight, "night_title", "night_text", q.night}};
+	y += switch_rows(c, f, t, y, rows, 2) + kCardGap;
+	// Tried out live.
+	const double seg_w = 440, name_w = inner_w - seg_w - 28;
+	const double name_h = pico4_text::draw(c, t.our("predict_title"), 0, 0, name_w, 25, false, pico4_text::kStart, true);
+	const double why_h = pico4_text::draw(c, t.our("predict_text"), 0, 0, name_w, 19, false, pico4_text::kStart, true);
+	const double ph = std::max(kCtlH + 36, name_h + 4 + why_h + 30);
+	group(c, kColX, y, kColW, ph);
+	set(c, kText);
+	pico4_text::draw(c, t.our("predict_title"), kColX + pad, y + (ph - name_h - why_h - 4) / 2, name_w, 25, false);
+	set(c, kMuted);
+	pico4_text::draw(c, t.our("predict_text"), kColX + pad, y + (ph - name_h - why_h - 4) / 2 + name_h + 4, name_w, 19, false);
+	chosen = -1;
+	for (int i = 0; i < kPredictCount; i++) {
+		labels[i] = std::to_string(kPredict[i]);
+		chosen = q.predict == kPredict[i] ? i : chosen;
+	}
+	segments(c, f, kPredict0, labels, kPredictCount, chosen, kColX + kColW - pad - seg_w, y + (ph - kCtlH) / 2, seg_w, kCtlH);
+}
+
+//! The clocks: the heat, a limit in each row, and the preset put in force or taken back by hand.
+void
+draw_clocks(cairo_t *c, const Frame &f, const State &s, const Texts &t)
+{
+	const Clocks &q = s.clocks;
+	page_title(c, f, t.our("clocks_title"));
+	const double pad = kCardPad, inner_w = kColW - 2 * pad, gy = kContentY, gh = 100;
+	group(c, kColX, gy, kColW, gh);
+	const char *const names[] = {"clocks_heat_cpu", "clocks_heat_gpu", "clocks_heat_decoder", "clocks_heat_battery", "clocks_heat_fan"};
+	const double cw = inner_w / 5;
+	for (int i = 0; i < 5; i++) {
+		const double cx = kColX + pad + i * cw;
+		char value[32];
+		const double v = i < kHeatCount ? q.heat[i] : q.rpm;
+		if (v <= 0) {
+			snprintf(value, sizeof(value), "\xE2\x80\x94");
+		} else if (i < kHeatCount) {
+			snprintf(value, sizeof(value), "%.0f \xC2\xB0" "C", v);
+		} else {
+			snprintf(value, sizeof(value), "%d", q.rpm);
+		}
+		// The battery is warm from 45, the chip hot from 85.
+		const bool hot = i < kHeatCount && v >= (i == kHeatBattery ? 45 : 85);
+		set(c, hot ? kOrange : kWhite);
+		pico4_text::draw(c, value, cx, gy + 14, cw - 6, 32, false, pico4_text::kCenter);
+		set(c, kMuted);
+		const std::string name = t.our(names[i]);
+		pico4_text::draw(c, name, cx, gy + 62, cw - 6, text_width(c, name, 18, false) > cw - 8 ? 15 : 18, false, pico4_text::kCenter);
+	}
+	const double ry0 = gy + gh + kCardGap, rh = 84, value_w = 130;
+	group(c, kColX, ry0, kColW, kClockCount * rh);
+	bool differs = false;
+	for (int i = 0; i < kClockCount; i++) {
+		const Clock &k = kClocks[i];
+		const double ry = ry0 + i * rh, by = ry + (rh - kCtlH) / 2, plus_x = kColX + kColW - pad - kCtlH, value_x = plus_x - value_w,
+		             minus_x = value_x - kCtlH, name_w = minus_x - kColX - pad - 16;
+		if (i > 0) {
+			row_line(c, kColX + pad, ry, inner_w);
+		}
+		set(c, kText);
+		pico4_text::line(c, t.our(k.key), kColX + pad, ry + 12, name_w, 25, false);
+		char now[16], stock[16];
+		snprintf(now, sizeof(now), "%d", q.running[i]);
+		snprintf(stock, sizeof(stock), "%d", k.stock);
+		set(c, kMuted);
+		pico4_text::line(c, fill(t.our("clocks_now"), now) + "  \xC2\xB7  " + fill(t.our("clocks_stock"), stock), kColX + pad, ry + 47,
+		                 name_w, 19, false);
+		int last = 0;
+		while (last + 1 < 12 && k.steps[last + 1] != 0) {
+			last++;
+		}
+		button(c, f, kClockMinus0 + i, minus_x, by, kCtlH, "", kSecondary, kMinus, kIcons, q.preset[i] > k.steps[0], kCtlH);
+		button(c, f, kClockPlus0 + i, plus_x, by, kCtlH, "", kSecondary, kPlus, kIcons, q.preset[i] < k.steps[last], kCtlH);
+		snprintf(now, sizeof(now), "%d", q.preset[i]);
+		set(c, q.preset[i] > k.stock ? kOrange : q.preset[i] < k.stock ? kBlueText : kWhite);
+		pico4_text::draw(c, now, value_x + 6, ry + 22, value_w - 12, 30, false, pico4_text::kCenter);
+		differs = differs || q.preset[i] != q.running[i];
+	}
+	const double ay = ry0 + kClockCount * rh + kCardGap;
+	const std::string apply = t.our("clocks_apply"), back = t.our("clocks_back");
+	const double aw = text_width(c, apply, kButtonText, true) + 56, sw = text_width(c, back, kButtonText, true) + 56;
+	button(c, f, kClocksApply, kColX, ay, aw, apply, kPrimaryKind, kIcons, kIcons, !q.state.empty(), kCtlH);
+	button(c, f, kClocksStock, kColX + aw + 12, ay, sw, back, kSecondary, kIcons, kIcons, !q.state.empty(), kCtlH);
+	const char *note = q.failed                          ? "clarity_failed"
+	                   : q.state.empty()                 ? "clocks_none"
+	                   : q.state == "hot"                ? "clocks_hot"
+	                   : q.state == "wait"               ? "clocks_wait"
+	                   : q.state == "on" && differs      ? "clocks_changed"
+	                   : q.state == "on"                 ? "clocks_on"
+	                                                     : "clocks_off";
+	const double nx = kColX + aw + sw + 36, nw = kColX + kColW - nx;
+	const double nh = pico4_text::draw(c, t.our(note), nx, 0, nw, 20, false, pico4_text::kStart, true);
+	set(c, q.failed || q.state.empty() || q.state == "hot" ? kBadText : q.state == "wait" || (q.state == "on" && differs) ? kOrange : kMuted);
+	pico4_text::draw(c, t.our(note), nx, ay + (kCtlH - nh) / 2, nw, 20, false);
+}
+
+/*!
+ * A card that says how a thing works, with its button and, beside it, how it stands. Returns the card's height.
+ */
+double
+how_card(cairo_t *c, const Frame &f, double y, const std::string &text, int id, const std::string &label, Icon lead, const std::string &state,
+         Rgb state_ink)
+{
+	const double pad = kCardPad, inner_w = kColW - 2 * pad;
+	const double th = pico4_text::draw(c, text, 0, 0, inner_w, 21, false, pico4_text::kStart, true);
+	const double bw = text_width(c, label, kButtonText, true) + 28 + 12 + 56, sx = kColX + pad + bw + 24, sw = kColX + kColW - pad - sx;
+	const double sh = state.empty() ? 0 : pico4_text::draw(c, state, 0, 0, sw, 21, false, pico4_text::kStart, true);
+	const double row_h = std::max(kCtlH, sh), h = 22 + th + 20 + row_h + 24;
+	group(c, kColX, y, kColW, h);
+	set(c, kMuted);
+	pico4_text::draw(c, text, kColX + pad, y + 22, inner_w, 21, false);
+	const double by = y + 22 + th + 20;
+	button(c, f, id, kColX + pad, by + (row_h - kCtlH) / 2, bw, label, kPrimaryKind, lead, kIcons, true, kCtlH);
+	if (!state.empty()) {
+		set(c, state_ink);
+		pico4_text::draw(c, state, sx, by + (row_h - sh) / 2, sw, 21, false);
+	}
+	return h;
+}
+
+//! The furniture: painted over in the room, then outlined over every VR picture (pico-sofa).
+void
+draw_sofa(cairo_t *c, const Frame &f, const State &s, const Texts &t)
+{
+	const int sofa = s.clarity.sofa;
+	page_title(c, f, t.our("sofa_title"));
+	const double y = kContentY;
+	const double h = how_card(c, f, y, t.our("sofa_text"), kSofaMark, t.our(sofa == 1 ? "sofa_again" : "sofa_mark"), kSofa,
+	                          t.our(sofa == 2 ? "sofa_marking" : sofa == 1 ? "sofa_marked" : "sofa_none"),
+	                          sofa == 2 ? kOrange : sofa == 1 ? kGoodText : kMuted);
+	const SwitchRow rows[] = {{kSofaShow, "sofa_show", "sofa_show_text", sofa >= 0},
+	                          {kSofaFill, "sofa_fill", "sofa_fill_text", s.clarity.sofa_fill}};
+	switch_rows(c, f, t, y + h + kCardGap, rows, 2);
+}
+
+//! The floor: measured with a controller laid on it (pico-sofa), then by the millimetre.
+void
+draw_floor(cairo_t *c, const Frame &f, const State &s, const Texts &t)
+{
+	page_title(c, f, t.our("floor_title"));
+	const Clarity &k = s.clarity;
+	std::string line = t.our(k.floor < 0 ? "floor_off" : k.floor == 1 ? "floor_wait" : k.floor == 2 ? "floor_done" : k.floor == 3 ? "floor_failed" : "floor_none");
+	if (k.floor == 2) {
+		char mm[32];
+		snprintf(mm, sizeof(mm), "%+.1f", k.floor_mm);
+		line = fill(line, mm);
+	}
+	const double pad = kCardPad, y = kContentY;
+	const double h = how_card(c, f, y, t.our("floor_text"), kFloorMeasure,
+	                          t.our(k.floor == 1 ? "floor_cancel" : k.floor == 2 ? "floor_again" : "floor_measure"), kFloor, line,
+	                          k.floor == 2 ? kGoodText : k.floor == 1 ? kOrange : k.floor == 3 || k.floor < 0 ? kBadText : kMuted);
+	if (k.floor < 0 || k.floor == 1) {
+		return;
+	}
+	const double y2 = y + h + kCardGap, h2 = kCtlH + 2 * 24;
+	group(c, kColX, y2, kColW, h2);
+	const struct
+	{
+		int id;
+		const char *key;
+		Icon icon;
+	} row[] = {{kFloorUp, "floor_up", kPlus}, {kFloorDown, "floor_down", kMinus}, {kFloorUndo, "floor_undo", kRefresh}};
+	double x = kColX + pad;
+	for (const auto &b : row) {
+		if (b.id == kFloorUndo && std::abs(k.floor_mm) < 0.05) {
+			continue;
+		}
+		const std::string text = t.our(b.key);
+		const double w = text_width(c, text, kButtonText, true) + 28 + 12 + 48;
+		button(c, f, b.id, x, y2 + 24, w, text, kSecondary, b.icon, kIcons, true, kCtlH);
+		x += w + 12;
+	}
+}
+
+//! A controller's charge: an outline filled to its level (0 to 5), 38 px wide, its right end at @p right.
+void
+charge(cairo_t *c, double right, double mid, int level)
+{
+	const double w = 34, h = 18, x = right - w - 4;
+	const Rgb ink = level <= 1 ? kOrange : kMuted;
+	pico4_overlay::rounded(c, x, mid - h / 2, w, h, 4);
+	set(c, ink);
+	cairo_set_line_width(c, 2);
+	cairo_stroke(c);
+	fill_box(c, x + w + 1.5, mid - 4, 3, 8, 1.5, ink);
+	if (level > 0) {
+		fill_box(c, x + 4, mid - h / 2 + 4, (w - 8) * std::min(level, 5) / 5.0, h - 8, 2, ink);
 	}
 }
 
@@ -594,15 +1385,15 @@ void
 draw_controllers(cairo_t *c, const Frame &f, const State &s, const Texts &t)
 {
 	const Controllers &k = s.ctl;
-	topbar(c, f, t.our("controllers_title"), t.our("settings_title"), kBack, kIcons, "");
-	const double rh = 112, gy = kContentY;
+	page_title(c, f, t.our("controllers_title"));
+	const double rh = 98, gy = kContentY, pad = kCardPad, name_x = kColX + pad + 54;
 	group(c, kColX, gy, kColW, 2 * rh);
 	for (int hand = 1; hand <= 2; hand++) {
 		const bool on = hand == 1 ? k.left : k.right;
 		const bool paired = hand == 1 ? k.left_paired : k.right_paired;
 		const double ry = gy + (hand - 1) * rh;
 		if (hand == 2) {
-			row_line(c, kColX + 32, ry, kColW - 64);
+			row_line(c, kColX + pad, ry, kColW - 2 * pad);
 		}
 		const bool confirming = k.confirm == hand, unpairing = k.unpairing == hand;
 		std::string help;
@@ -613,65 +1404,64 @@ draw_controllers(cairo_t *c, const Frame &f, const State &s, const Texts &t)
 		} else if (confirming) {
 			help = t.our("unpair_confirm");
 		} else if (on) {
-			help.clear(); // the pill says it
+			help = t.our("status_connected");
 		} else if (k.pairing == hand) {
 			const double left = std::max(0.0, PICO4_PAIRING_LISTEN_S - (f.now - k.pairing_at));
 			help = fill(t.our("pair_listening"), pico4_pair_ui::clock_text((int)std::ceil(left)));
 		} else {
 			help = t.our(pico4_pairing_may_listen(paired) ? "status_missing" : "status_paired_away");
 		}
-		chip(c, kController, kColX + 32, ry + 20, 72, on ? kGoodBg : kSurface, on ? kGoodText : kMuted);
-		set(c, kText);
-		pico4_text::line(c, t.our(hand == 1 ? "controller_left_name" : "controller_right_name"), kColX + 128,
-		                 help.empty() ? ry + rh / 2 - kBody * 0.62 : ry + 22, 520, kBody, true);
-		const double right = kColX + kColW - 32, by = ry + (rh - kButtonH) / 2;
+		icon(c, kController, kColX + pad, ry + rh / 2 - 17, 34, on ? kGoodText : kMuted);
+		const double right = kColX + kColW - pad, by = ry + (rh - kCtlH) / 2;
 		// What sits at the row's end, and how wide: the help line takes the rest of the row. Pair for a
 		// hand without a paired controller; Unpair for a paired one, connected or away, as PICO OS's
 		// controller details offer it, asked again in the row before the station forgets it.
 		const std::string pair = t.our("pair"), unpair = t.our("unpair"), cancel = t.our("cancel");
-		const std::string connected = t.our("status_connected");
 		const bool idle = k.known && k.pairing == 0 && k.unpairing == 0 && k.confirm == 0;
 		const bool pairable = idle && pico4_pairing_may_listen(paired);
 		const bool unpairable = idle && (on || paired);
-		const double bw = text_width(c, pair, kButtonText, true) + 64;
-		const double uw = text_width(c, unpair, kButtonText, true) + 64;
-		const double cw = text_width(c, cancel, kButtonText, true) + 64;
-		const double pw = on ? text_width(c, connected, 20, true) + 2 * 14 + 18 : 0; // pill()'s width
+		const double bw = text_width(c, pair, kButtonText, true) + 56;
+		const double uw = text_width(c, unpair, kButtonText, true) + 48;
+		const double cw = text_width(c, cancel, kButtonText, true) + 48;
+		const bool charged = on && k.battery[hand - 1] >= 0 && idle;
 		const double end = unpairing || k.pairing == hand ? 40
-		                   : confirming                   ? cw + 16 + uw
-		                   : on                           ? pw + (unpairable ? 16 + uw : 0)
-		                   : pairable                     ? bw
-		                   : unpairable                   ? uw
+		                   : confirming                   ? cw + 12 + uw
+		                   : pairable && !on              ? bw
+		                   : unpairable                   ? uw + (charged ? 62 : 0)
 		                                                  : 0;
-		set(c, kMuted);
-		pico4_text::line(c, help, kColX + 128, ry + 62, right - (kColX + 128) - (end > 0 ? end + 24 : 0), kSmall, false);
+		const double text_w = right - name_x - (end > 0 ? end + 20 : 0);
+		const double help_h = help.empty() ? 0 : pico4_text::draw(c, help, 0, 0, text_w, 20, false, pico4_text::kStart, true);
+		const double ty = ry + (rh - 32 - help_h) / 2;
+		set(c, kText);
+		pico4_text::line(c, t.our(hand == 1 ? "controller_left_name" : "controller_right_name"), name_x, ty, text_w, 25, false);
+		set(c, on && !confirming ? kGoodText : confirming ? kOrange : kMuted);
+		pico4_text::draw(c, help, name_x, ty + 33, text_w, 20, false);
 		if (unpairing || k.pairing == hand) {
 			spinner(c, right - 20, ry + rh / 2, 16, f.now);
 		} else if (confirming) {
-			button(c, f, kUnpairConfirm, right - uw, by, uw, unpair, kPrimaryKind);
-			button(c, f, kUnpairCancel, right - uw - 16 - cw, by, cw, cancel, kSecondary);
-		} else if (on) {
-			pill(c, connected, right, ry + rh / 2, kGood, true);
-			if (unpairable) {
-				button(c, f, hand == 1 ? kUnpairLeft : kUnpairRight, right - pw - 16 - uw, by, uw, unpair, kGhost);
-			}
-		} else if (pairable) {
-			button(c, f, hand == 1 ? kPairLeft : kPairRight, right - bw, by, bw, pair, kSecondary);
+			button(c, f, kUnpairConfirm, right - uw, by, uw, unpair, kPrimaryKind, kIcons, kIcons, true, kCtlH);
+			button(c, f, kUnpairCancel, right - uw - 12 - cw, by, cw, cancel, kSecondary, kIcons, kIcons, true, kCtlH);
+		} else if (pairable && !on) {
+			button(c, f, hand == 1 ? kPairLeft : kPairRight, right - bw, by, bw, pair, kPrimaryKind, kIcons, kIcons, true, kCtlH);
 		} else if (unpairable) {
-			button(c, f, hand == 1 ? kUnpairLeft : kUnpairRight, right - uw, by, uw, unpair, kGhost);
+			button(c, f, hand == 1 ? kUnpairLeft : kUnpairRight, right - uw, by, uw, unpair, kSecondary, kIcons, kIcons, true, kCtlH);
+			if (charged) {
+				charge(c, right - uw - 20, ry + rh / 2, k.battery[hand - 1]);
+			}
 		}
 	}
+	double y = gy + 2 * rh + 14;
+	const double nx = kColX + 4, nw = kColW - 8;
 	set(c, kMuted);
-	double y = gy + 2 * rh + 28;
-	y += pico4_text::draw(c, t.our("controllers_both"), kColX + 8, y, kColW - 16, kSmall, false) + 12;
-	if (k.confirm != 0) {
-		// What an Unpair means, while its row asks.
-		y += pico4_text::draw(c, t.our("unpair_note"), kColX + 8, y, kColW - 16, kSmall, false) + 12;
-	}
+	y += pico4_text::draw(c, t.our(k.confirm != 0 ? "unpair_note" : "controllers_both"), nx, y, nw, 19, false) + 10;
 	if (k.message != nullptr) {
 		set(c, kBadText);
-		pico4_text::draw(c, t.our(k.message), kColX + 8, y, kColW - 16, kSmall, false);
+		y += pico4_text::draw(c, t.our(k.message), nx, y, nw, 19, false) + 10;
 	}
+	const SwitchRow rows[] = {{kHandsOn, "hands_on", "hands_on_text", s.clarity.hands_on},
+	                          {kHandsAlways, "hands_always", "hands_always_text", s.clarity.hands_always},
+	                          {kHandsBones, "hands_bones", "hands_bones_text", s.clarity.hands_bones}};
+	switch_rows(c, f, t, y + 6, rows, 3);
 }
 
 //! The updates: the release as a row with its step's button, its notes in their own group.
@@ -680,7 +1470,7 @@ draw_updates(cairo_t *c, const Frame &f, const State &st, const Texts &t)
 {
 	const Updates &u = st.up;
 	const struct pico4_updates &s = u.status;
-	topbar(c, f, t.our("updates_title"), t.our("settings_title"), kBack, kIcons, "");
+	page_title(c, f, t.our("updates_title"));
 	const char *action = pico4_updates_action(&s);
 	std::string name, help, button_label;
 	Icon chip_icon = kDownload;
@@ -745,7 +1535,7 @@ draw_updates(cairo_t *c, const Frame &f, const State &st, const Texts &t)
 		                                                                  : "updates_check");
 	}
 	// The row: its height from its words.
-	const double pad = 32, chip_s = 72, text_x = kColX + pad + chip_s + 24;
+	const double pad = kCardPad, chip_s = 64, text_x = kColX + pad + chip_s + 22;
 	const double bw = button_label.empty() ? 0 : text_width(c, button_label, kButtonText, true) + 64;
 	const double text_w = kColX + kColW - pad - (bw > 0 ? bw + 24 : 0) - text_x;
 	const double name_h = pico4_text::draw(c, name, text_x, 0, text_w, kBody, true, pico4_text::kStart, true);
@@ -774,10 +1564,10 @@ draw_updates(cairo_t *c, const Frame &f, const State &st, const Texts &t)
 	}
 	if (bw > 0) {
 		const bool main = strcmp(action, "download") == 0 || strcmp(action, "install") == 0;
-		button(c, f, kUpdateAction, kColX + kColW - pad - bw, cy - kButtonH / 2, bw, button_label,
-		       main && !failed ? kPrimaryKind : kSecondary);
+		button(c, f, kUpdateAction, kColX + kColW - pad - bw, cy - kCtlH / 2, bw, button_label,
+		       main && !failed ? kPrimaryKind : kSecondary, kIcons, kIcons, true, kCtlH);
 	}
-	double y = gy + rh + 24;
+	double y = gy + rh + kCardGap;
 	// The release's notes, and that the download goes on without the dashboard.
 	if (s.state == PICO4_UPDATES_DOWNLOADING) {
 		set(c, kMuted);
@@ -806,11 +1596,11 @@ void
 draw_about(cairo_t *c, const Frame &f, State &s, const Texts &t)
 {
 	const About &a = s.about;
-	topbar(c, f, t.our("about_title"), t.our("settings_title"), kBack, kStickV, t.our("thumb_scroll"));
+	page_title(c, f, t.our("about_title"), kStickV, t.our("thumb_scroll"));
 	const double art = 88, hy = kContentY;
 	headset_art(c, kColX, hy, art);
 	set(c, kText);
-	pico4_text::line(c, "PICO 4", kColX + art + 24, hy + 8, 600, 34, true);
+	pico4_text::line(c, "PICO 4", kColX + art + 24, hy + 8, 600, 32, false);
 	set(c, kMuted);
 	pico4_text::line(c, "overpressure  \xC2\xB7  " + flavour_name(a.flavour), kColX + art + 24, hy + 52, 600, kSmall, false);
 	const std::string none = "\xE2\x80\x94";
@@ -830,7 +1620,7 @@ draw_about(cairo_t *c, const Frame &f, State &s, const Texts &t)
 	};
 	const int count = (int)(sizeof(rows) / sizeof(rows[0]));
 	s.about.first = pico4_list_scroll(s.about.first, 0, kAboutRows, count);
-	const double gy = hy + art + 24, rh = 72, list_y = gy + 56, pad = 32;
+	const double gy = hy + art + 24, rh = 72, list_y = gy + 56, pad = kCardPad;
 	group(c, kColX, gy, kColW, 56 + kAboutRows * rh + 12);
 	group_label(c, t.our("about_versions"), kColX + pad, gy + 22, kColW - 2 * pad);
 	cairo_save(c);
@@ -893,12 +1683,16 @@ draw_tab(cairo_surface_t *surface, State &s, const Texts &t, double now)
 	pico4_hits_clear(&s.hits);
 	Frame f{PICO4_SETTINGS_W, PICO4_SETTINGS_H, &s.hits, s.hover, s.pressed, now};
 	background(c, f, t.rtl());
+	draw_nav(c, f, s, t);
 	switch (s.page) {
-	case PICO4_SETTINGS_LENSES: draw_lenses(c, f, s, t); break;
 	case PICO4_SETTINGS_CONTROLLERS: draw_controllers(c, f, s, t); break;
+	case PICO4_SETTINGS_CLARITY: draw_clarity(c, f, s, t); break;
+	case PICO4_SETTINGS_SOFA: draw_sofa(c, f, s, t); break;
+	case PICO4_SETTINGS_FLOOR: draw_floor(c, f, s, t); break;
+	case PICO4_SETTINGS_CLOCKS: draw_clocks(c, f, s, t); break;
 	case PICO4_SETTINGS_UPDATES: draw_updates(c, f, s, t); break;
 	case PICO4_SETTINGS_ABOUT: draw_about(c, f, s, t); break;
-	default: draw_home(c, f, s, t); break;
+	default: draw_lenses(c, f, s, t); break;
 	}
 	cairo_destroy(c);
 	cairo_surface_flush(surface);
@@ -962,14 +1756,14 @@ notice_key(enum pico4_notice n)
 	}
 }
 
-//! The tab's icon: the lens distance's chip on the panel's background.
+//! The tab's icon, plain as SteamVR's own: the lenses in white on the side list's ground.
 void
 draw_thumbnail(cairo_surface_t *surface)
 {
 	cairo_t *c = cairo_create(surface);
-	set(c, kBg);
+	set(c, kNav);
 	cairo_paint(c);
-	chip(c, kLenses, 48, 48, 160, kSurface, kBlue);
+	icon(c, kLenses, 56, 56, 144, kWhite);
 	cairo_destroy(c);
 	cairo_surface_flush(surface);
 }
@@ -1013,14 +1807,12 @@ render(const char *dir, const char *language)
 	put(u.title, "PICO 4 2026.12.0 beta 2");
 	put(u.notes, "Updates from Overpressure Settings, over the headset's own network\nThe recovery installs a signed update "
 	             "without a computer\nThe setup starts with the controllers and the lenses");
-	s.page = PICO4_SETTINGS_HOME;
-	s.hover = kTileLenses;
-	draw_tab(tab, s, t, 0);
-	save(tab, "settings-home");
-	s.hover = PICO4_HIT_NONE;
+	s.ctl.battery[0] = 4;
 	s.page = PICO4_SETTINGS_LENSES;
+	s.hover = kTileClarity;
 	draw_tab(tab, s, t, 0);
 	save(tab, "settings-lenses");
+	s.hover = PICO4_HIT_NONE;
 	s.lens.mm = 62.0;
 	s.lens.warning = true;
 	draw_tab(tab, s, t, 0);
@@ -1077,6 +1869,41 @@ render(const char *dir, const char *language)
 	put(u.installed, "2026.12.0b2");
 	draw_tab(tab, s, t, 0);
 	save(tab, "settings-updates-current");
+	s.page = PICO4_SETTINGS_CLARITY;
+	draw_tab(tab, s, t, 0);
+	save(tab, "settings-clarity");
+	s.clarity.chosen = 75;
+	draw_tab(tab, s, t, 0);
+	save(tab, "settings-clarity-restart");
+	s.page = PICO4_SETTINGS_SOFA;
+	draw_tab(tab, s, t, 0);
+	save(tab, "settings-sofa");
+	s.clarity.sofa = 1;
+	draw_tab(tab, s, t, 0);
+	save(tab, "settings-sofa-marked");
+	s.page = PICO4_SETTINGS_FLOOR;
+	draw_tab(tab, s, t, 0);
+	save(tab, "settings-floor");
+	s.clarity.floor = 2;
+	s.clarity.floor_mm = -12.4;
+	draw_tab(tab, s, t, 0);
+	save(tab, "settings-floor-done");
+	s.page = PICO4_SETTINGS_CLOCKS;
+	s.clocks.state = "stock";
+	s.clocks.heat[kHeatCpu] = 71, s.clocks.heat[kHeatGpu] = 64, s.clocks.heat[kHeatDecoder] = 62, s.clocks.heat[kHeatBattery] = 31;
+	s.clocks.rpm = 11780;
+	draw_tab(tab, s, t, 0);
+	save(tab, "settings-clocks");
+	s.clocks.state = "wait";
+	s.clocks.heat[kHeatCpu] = 88;
+	s.clocks.preset[0] = 600, s.clocks.preset[1] = 2419, s.clocks.preset[2] = 2841, s.clocks.preset[3] = 525;
+	draw_tab(tab, s, t, 0);
+	save(tab, "settings-clocks-wait");
+	for (const char *state : {"on", "hot", ""}) {
+		s.clocks.state = state;
+		draw_tab(tab, s, t, 0);
+		save(tab, (std::string("settings-clocks-") + (*state != 0 ? state : "none")).c_str());
+	}
 	s.page = PICO4_SETTINGS_ABOUT;
 	draw_tab(tab, s, t, 0);
 	save(tab, "settings-about");
@@ -1195,6 +2022,8 @@ main(int argc, char **argv)
 	read_about(s.about, false);
 	const std::string path = presets_path();
 	pico4_panel_presets_load(path.c_str(), l.presets);
+	l.keep = lens_number("keep", 1) != 0;
+	l.wanted = lens_number("wanted", 0);
 	Front placement;
 	Request status, pair, unpair;
 	Child dashboard_off; //!< pico4-steamvr-switch closing SteamVR's dashboard for the panel in front
@@ -1251,6 +2080,7 @@ main(int argc, char **argv)
 		both_since = 0;
 		front_dirty = on;
 	};
+	s.clarity.chosen = s.clarity.running = read_clarity();
 	auto open_page = [&](enum pico4_settings_page page) {
 		s.page = page;
 		s.hover = s.pressed = PICO4_HIT_NONE;
@@ -1264,11 +2094,46 @@ main(int argc, char **argv)
 	//! What a control does once let go on.
 	auto act = [&](int id) {
 		switch (id) {
-		case kBack: open_page(PICO4_SETTINGS_HOME); break;
 		case kTileLenses: open_page(PICO4_SETTINGS_LENSES); break;
-		case kTileControllers: open_page(PICO4_SETTINGS_CONTROLLERS); break;
-		case kTileUpdates:
-		case kHeaderUpdate: open_page(PICO4_SETTINGS_UPDATES); break;
+		case kTileControllers:
+			s.clarity.hands_on = read_switch(kHandsFile, true);
+			s.clarity.hands_always = read_switch(kHandsAlwaysFile, false);
+			s.clarity.hands_bones = read_switch(kHandsBonesFile, false);
+			open_page(PICO4_SETTINGS_CONTROLLERS);
+			break;
+		case kTileClarity:
+			s.clarity.chosen = read_clarity();
+			s.clarity.failed = false;
+			s.clarity.night = night_on();
+			s.clarity.predict = read_predict();
+			if (vrs.settings != nullptr) {
+				vr::EVRSettingsError e = vr::VRSettingsError_None;
+				const int mode = vrs.settings->GetInt32(vr::k_pch_SteamVR_Section, "environmentMode", &e);
+				s.clarity.background = e != vr::VRSettingsError_None || mode != 0;
+			}
+			open_page(PICO4_SETTINGS_CLARITY);
+			break;
+		case kTileSofa:
+			s.clarity.sofa = read_sofa();
+			s.clarity.sofa_fill = read_sofa_fill();
+			open_page(PICO4_SETTINGS_SOFA);
+			break;
+		case kTileFloor:
+			read_floor(s.clarity);
+			open_page(PICO4_SETTINGS_FLOOR);
+			break;
+		case kTileClocks:
+			read_clocks_preset(s.clocks);
+			read_clocks(s.clocks);
+			s.clocks.failed = false;
+			open_page(PICO4_SETTINGS_CLOCKS);
+			break;
+		case kClocksApply:
+		case kClocksStock:
+			s.clocks.failed = (id == kClocksApply && !write_clocks_preset(s.clocks)) || !ask_clocks(id == kClocksApply ? "apply" : "stock");
+			s.clocks.next = 0;
+			break;
+		case kTileUpdates: open_page(PICO4_SETTINGS_UPDATES); break;
 		case kTileAbout: open_page(PICO4_SETTINGS_ABOUT); break;
 		case kLensMinus:
 		case kLensPlus:
@@ -1277,6 +2142,13 @@ main(int argc, char **argv)
 			}
 			break;
 		case kLensWarning: l.confirmed = !l.confirmed; break;
+		case kLensKeep:
+			l.keep = !l.keep;
+			if (FILE *m = fopen(lens_path("keep").c_str(), "we")) {
+				fprintf(m, "%d\n", l.keep ? 1 : 0);
+				fclose(m);
+			}
+			break;
 		case kUnpairLeft:
 		case kUnpairRight:
 			k.confirm = id == kUnpairLeft ? 1 : 2;
@@ -1295,6 +2167,64 @@ main(int argc, char **argv)
 				start_pairing(id == kPairLeft ? 1 : 2, false);
 			}
 			break;
+		case kSofaMark: {
+			// The program shows what to touch as soon as it sees this file.
+			if (FILE *m = fopen(runtime_path("pico-sofa.mark").c_str(), "we")) {
+				fclose(m);
+				s.clarity.sofa = 2;
+			}
+			break;
+		}
+		case kFloorMeasure:
+			ask_floor(s.clarity.floor == 1 ? "stop" : "measure");
+			s.clarity.floor_next = 0;
+			break;
+		case kFloorUp: ask_floor("1"); s.clarity.floor_next = 0; break;
+		case kFloorDown: ask_floor("-1"); s.clarity.floor_next = 0; break;
+		case kFloorUndo: ask_floor("undo"); s.clarity.floor_next = 0; break;
+		case kSofaShow: {
+			static Child sofa;
+			sofa.poll();
+			const bool on = s.clarity.sofa >= 0;
+			const char *const argv[] = {"systemctl", "--user", "--no-block", on ? "disable" : "enable", "--now", "pico-sofa.service", nullptr};
+			if (sofa.start(argv, false)) {
+				s.clarity.sofa = on ? -1 : 0;
+			}
+			break;
+		}
+		case kSofaFill: {
+			if (FILE *m = fopen(sofa_fill_path().c_str(), "we")) {
+				fprintf(m, "%d\n", s.clarity.sofa_fill ? 0 : 1);
+				if (fclose(m) == 0) {
+					s.clarity.sofa_fill = !s.clarity.sofa_fill;
+				}
+			}
+			break;
+		}
+		case kHandsOn: flip_switch(kHandsFile, s.clarity.hands_on); break;
+		case kHandsAlways: flip_switch(kHandsAlwaysFile, s.clarity.hands_always); break;
+		case kHandsBones: flip_switch(kHandsBonesFile, s.clarity.hands_bones); break;
+		case kNight: {
+			static Child night;
+			night.poll(); // the last switch is long done: take its exit status, so the next can start
+			const char *const argv[] = {"systemctl", "--user", "--no-block", s.clarity.night ? "disable" : "enable", "--now", "pico-night.service", nullptr}; // kept over restarts
+			if (night.start(argv, false)) {
+				s.clarity.night = !s.clarity.night;
+			}
+			break;
+		}
+		case kBackground:
+			if (vrs.settings != nullptr) {
+				vr::EVRSettingsError e = vr::VRSettingsError_None;
+				vrs.settings->SetInt32(vr::k_pch_SteamVR_Section, "environmentMode", s.clarity.background ? 0 : 1, &e);
+				if (e == vr::VRSettingsError_None) {
+					s.clarity.background = !s.clarity.background;
+					// The floor under a game's screen with the screen's light on it: nearly half of the compositor's GPU time there.
+					vrs.settings->SetBool("dashboard", "enableLTCReflections", s.clarity.background, &e);
+					s.clarity.failed = !write_background(s.clarity.background);
+				}
+			}
+			break;
 		case kUpdateAction: {
 			const char *step = pico4_updates_action(&up.status);
 			if (step != nullptr && !up.starter.active()) {
@@ -1303,6 +2233,32 @@ main(int argc, char **argv)
 			break;
 		}
 		default:
+			if (id >= kClockMinus0 && id < kClocksApply) {
+				// A step along the row's list; the preset is kept at once, and runs when asked for.
+				const int row = (id - kClockMinus0) % kClockCount, way = id >= kClockPlus0 ? 1 : -1;
+				const int *steps = kClocks[row].steps;
+				for (int i = 0; i < 12 && steps[i] != 0; i++) {
+					if (steps[i] == s.clocks.preset[row]) {
+						const int to = i + way;
+						if (to >= 0 && to < 12 && steps[to] != 0) {
+							s.clocks.preset[row] = steps[to];
+						}
+						break;
+					}
+				}
+				s.clocks.failed = !write_clocks_preset(s.clocks);
+				break;
+			}
+			if (id >= kPredict0 && id < kPredict0 + kPredictCount) {
+				s.clarity.failed = !write_predict(kPredict[id - kPredict0]);
+				s.clarity.predict = read_predict();
+				break;
+			}
+			if (id >= kClarity0 && id < kClarity0 + kClarityCount) {
+				s.clarity.failed = !write_clarity(kClarity[id - kClarity0]);
+				s.clarity.chosen = s.clarity.running = read_clarity(); // the driver takes it up within a second
+				break;
+			}
 			if (id >= kPreset0 && id < kPreset0 + PICO4_PANEL_PRESETS && !l.stored && l.presets[id - kPreset0] > 0 &&
 			    shown_mm(l) > 0) {
 				request_move(l, shown_mm(l), l.presets[id - kPreset0]);
@@ -1312,6 +2268,7 @@ main(int argc, char **argv)
 		tab_dirty = true;
 	};
 
+	bool was_visible = false;
 	while (running && !g_stop) {
 		const double now = now_s();
 		if (const double sl = slept_s(); sl > slept + kWokeS) {
@@ -1432,6 +2389,10 @@ main(int argc, char **argv)
 			}
 		}
 		const bool visible = overlay->IsOverlayVisible(tab);
+		if (visible && !was_visible && s.pressed == PICO4_HIT_NONE) {
+			act(nav_id(s.page)); // the page as it was left, its values read again
+		}
+		was_visible = visible;
 		// Leaving the lens page clears the warning's box, as PICO OS does when its panel closes.
 		if ((!visible || s.page != PICO4_SETTINGS_LENSES) && (l.warning || l.confirmed)) {
 			l.warning = l.confirmed = false;
@@ -1451,12 +2412,30 @@ main(int argc, char **argv)
 			tab_dirty = true;
 		}
 		tab_dirty = reap_mover(l) || tab_dirty;
+		return_knocked(l, now, s.pressed == kLensSlider);
 		if (now >= next_read) {
 			next_read = now + (visible ? 0.25 : 2.0);
+			// Another program asks for a page (its number, pico4_settings_page): the furniture's, a test's.
+			const std::string ask = runtime_path("overpressure-settings.page");
+			if (FILE *p = fopen(ask.c_str(), "re")) {
+				int page = 0;
+				const bool read = fscanf(p, "%d", &page) == 1;
+				fclose(p);
+				unlink(ask.c_str());
+				if (read && page > PICO4_SETTINGS_HOME && page < PICO4_SETTINGS_PAGES) {
+					act(nav_id((enum pico4_settings_page)page));
+				}
+			}
 			vr::ETrackedPropertyError pe;
 			const float m = system->GetFloatTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_UserIpdMeters_Float, &pe);
+			follow_moves(l);
 			if (pe == vr::TrackedProp_Success && m > 0.05f && fabs(m * 1000 - l.mm) >= 0.05) {
 				l.mm = m * 1000;
+				// Never set here, or moved while this was not running (in PICO OS): they belong where they are.
+				if (!l.placed && (l.wanted <= 0 || fabs(l.mm - l.wanted) > 0.8)) {
+					keep_at(l, round(l.mm * 2) / 2);
+				}
+				l.placed = true;
 				tab_dirty = true;
 			}
 			// The driver has caught up with the finished move.
@@ -1613,7 +2592,7 @@ main(int argc, char **argv)
 			shown_notice = {};
 		}
 
-		// The updater: its status every second while the updates page or the home shows, and a step's start.
+		// The updater: its status every second while its page shows, now and then on the others (the list's dot), and a step's start.
 		if (up.starter.poll()) {
 			if (up.starter.status != 0) {
 				up.message = "updates_start_failed";
@@ -1622,9 +2601,8 @@ main(int argc, char **argv)
 			up.next = 0;
 			tab_dirty = true;
 		}
-		const bool reads_updates = s.page == PICO4_SETTINGS_UPDATES || s.page == PICO4_SETTINGS_HOME;
-		if (visible && reads_updates && !up.reader.active() && now >= up.next) {
-			up.next = now + (s.page == PICO4_SETTINGS_UPDATES ? 1 : 5);
+		if (visible && !up.reader.active() && now >= up.next) {
+			up.next = now + (s.page == PICO4_SETTINGS_UPDATES ? 1 : 60);
 			const char *const argv[] = {"overpressure-update", "status", nullptr};
 			up.reader.start(argv, true);
 		}
@@ -1639,6 +2617,18 @@ main(int argc, char **argv)
 					tab_dirty = true;
 				}
 			}
+		}
+		if (visible && s.page == PICO4_SETTINGS_CLOCKS && now >= s.clocks.next) {
+			s.clocks.next = now + 1;
+			read_clocks(s.clocks);
+			tab_dirty = true;
+		}
+		if (visible && s.page == PICO4_SETTINGS_FLOOR && now >= s.clarity.floor_next) {
+			const int was = s.clarity.floor;
+			const double was_mm = s.clarity.floor_mm;
+			read_floor(s.clarity);
+			s.clarity.floor_next = now + 0.4;
+			tab_dirty |= was != s.clarity.floor || was_mm != s.clarity.floor_mm;
 		}
 		// What moves: the spinners, the bars that cannot measure, a pairing's countdown.
 		const bool moving = (s.page == PICO4_SETTINGS_UPDATES && updates_moving(up.status)) ||

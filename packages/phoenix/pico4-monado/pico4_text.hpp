@@ -26,6 +26,9 @@ enum Align
 	kCenter,
 };
 
+//! The weight of names, titles and buttons.
+constexpr PangoWeight kBoldWeight = PANGO_WEIGHT_SEMIBOLD;
+
 //! The fonts in order: the image's, then the Steam client's for every other script.
 constexpr const char *kFamilies = "Adwaita Sans, Go Noto Kurrent-Regular, Go Noto Kurrent, Noto Sans, sans-serif";
 
@@ -218,7 +221,7 @@ draw(cairo_t *c, const std::string &text, double x, double y, double width, doub
 	PangoLayout *layout = pango_cairo_create_layout(c);
 	PangoFontDescription *font = pango_font_description_from_string(kFamilies);
 	pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
-	pango_font_description_set_weight(font, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+	pango_font_description_set_weight(font, bold ? kBoldWeight : PANGO_WEIGHT_NORMAL);
 	pango_layout_set_font_description(layout, font);
 	pango_layout_set_width(layout, (int)(width * PANGO_SCALE));
 	pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
@@ -250,7 +253,7 @@ line(cairo_t *c, const std::string &text, double x, double y, double width, doub
 	PangoLayout *layout = pango_cairo_create_layout(c);
 	PangoFontDescription *font = pango_font_description_from_string(kFamilies);
 	pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
-	pango_font_description_set_weight(font, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+	pango_font_description_set_weight(font, bold ? kBoldWeight : PANGO_WEIGHT_NORMAL);
 	pango_layout_set_font_description(layout, font);
 	pango_layout_set_width(layout, (int)(width * PANGO_SCALE));
 	pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);

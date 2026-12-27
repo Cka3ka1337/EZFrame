@@ -1,11 +1,11 @@
 // Copyright 2026, overpressure contributors.
 // SPDX-License-Identifier: BSL-1.0
 /*
- * The panels' look (the setup and Overpressure Settings), after the overpressure client's: its colour
- * tokens and its layout (a top bar with the way back, one column of grouped cards, rows that name a
- * thing with its control on the right, tiles, pills), its sizes about 1.85 times for a panel at arm's
- * length, and line icons drawn for overpressure on a 24 px grid. Every control registers where it is
- * (pico4_ui_hits.h) and shows the laser's hover.
+ * The panels' look (the setup and Overpressure Settings): SteamVR's own settings' (its dashboard's style
+ * sheets), so that they read as a part of it. A flat dark ground, a list of the pages at the side, rows that
+ * name a thing, say what it does under the name and have the control at the right; small corners, no rings:
+ * what the laser is on turns lighter. Sizes are for a panel at arm's length and further. Every control
+ * registers where it is (pico4_ui_hits.h). The line icons are drawn for overpressure on a 24 px grid.
  */
 #pragma once
 
@@ -22,7 +22,7 @@
 
 namespace pico4_ui {
 
-// -- Tokens: the client's (app.css, dark) ------------------------------------------------------------
+// -- Tokens: SteamVR's settings' and the Steam client's (gamepadui) -------------------------------------
 
 struct Rgb
 {
@@ -35,20 +35,21 @@ hex(unsigned v)
 	return {((v >> 16) & 0xff) / 255.0, ((v >> 8) & 0xff) / 255.0, (v & 0xff) / 255.0};
 }
 
-constexpr Rgb kBg = hex(0x181a1f), kPanel = hex(0x202329), kSurface = hex(0x25282f), kLine = hex(0x343840);
-constexpr Rgb kText = hex(0xe9eaed), kMuted = hex(0xa0a6b1), kBlue = hex(0x77a2ff), kHover = hex(0x292e37);
-constexpr Rgb kInset = hex(0x14161a), kSelected = hex(0x26354f), kTrack = hex(0x3b4048), kButton = hex(0x353941);
-constexpr Rgb kButtonHover = hex(0x414650), kPrimary = hex(0x346bdc), kPrimaryHover = hex(0x447cf0);
-constexpr Rgb kPillBg = hex(0x373c44), kPillText = hex(0xd2d7de), kGoodBg = hex(0x203d32), kGoodText = hex(0x8ce4b5);
-constexpr Rgb kUpdateBg = hex(0x483725), kUpdateText = hex(0xffc084), kUpdateLine = hex(0x7a5a35);
-constexpr Rgb kBlueBg = hex(0x2c3e60), kBlueText = hex(0xb7ceff), kGreen = hex(0x44ce93), kOrange = hex(0xffb56b);
-constexpr Rgb kWarnBg = hex(0x332a23), kWarnLine = hex(0x66513d), kWarnText = hex(0xe0c3a6), kWarnHeading = hex(0xffd09c);
-constexpr Rgb kBadBg = hex(0x3a2326), kBadText = hex(0xffc9c4), kWhite = hex(0xffffff);
-constexpr Rgb kScrollThumb = hex(0x5c6370);
+constexpr Rgb kBg = hex(0x0a0f14), kNav = hex(0x22272b), kPanel = hex(0x161b22), kSurface = hex(0x262b34);
+constexpr Rgb kLine = hex(0x262b34), kText = hex(0xdee2e5), kMuted = hex(0x8f969e), kBlue = hex(0x1a9fff);
+constexpr Rgb kHover = hex(0x20262f), kInset = hex(0x060a0e), kSelected = hex(0x3d4450), kTrack = hex(0x3d4450);
+constexpr Rgb kButton = hex(0x2b313b), kButtonHover = hex(0x3d4450), kNavText = hex(0xc8c8c8);
+constexpr Rgb kPrimary = hex(0x3a9aed), kPrimaryEnd = hex(0x245fcf), kPrimaryHover = hex(0x5fb2f7), kPrimaryHoverEnd = hex(0x3b78ea);
+constexpr Rgb kPillBg = hex(0x2b313b), kPillText = hex(0xb8bcbf), kGoodBg = hex(0x1c3320), kGoodText = hex(0x84d16b);
+constexpr Rgb kUpdateBg = hex(0x12344f), kUpdateText = hex(0x66c0f4), kUpdateLine = hex(0x1f5f8b);
+constexpr Rgb kBlueBg = hex(0x12344f), kBlueText = hex(0x66c0f4), kGreen = hex(0x59bf40), kOrange = hex(0xffc82c);
+constexpr Rgb kWarnBg = hex(0x2a2615), kWarnLine = hex(0x6b5a1e), kWarnText = hex(0xd9cfa8), kWarnHeading = hex(0xffc82c);
+constexpr Rgb kBadBg = hex(0x3b1a16), kBadText = hex(0xff8a75), kWhite = hex(0xffffff);
+constexpr Rgb kScrollThumb = hex(0x67707b);
 
 // Sizes, in the panel's pixels.
 constexpr double kTopbarH = 80, kFooterH = 104, kSide = 48, kTopPad = 32;
-constexpr double kButtonH = 72, kButtonR = 14, kGroupR = 22, kRowH = 80, kTileR = 22;
+constexpr double kButtonH = 72, kButtonR = 8, kGroupR = 14, kRowH = 80, kTileR = 8;
 constexpr double kH1 = 40, kBody = 26, kSmall = 22, kLabel = 18, kTopText = 26, kButtonText = 24;
 
 inline void
@@ -65,13 +66,13 @@ fill_box(cairo_t *c, double x, double y, double w, double h, double r, Rgb k, do
 	cairo_fill(c);
 }
 
-//! The laser's hover around a control: the client's focus ring.
+//! The laser on a control that is lighter already: a thin light edge.
 inline void
 hover_ring(cairo_t *c, double x, double y, double w, double h, double r)
 {
-	pico4_overlay::rounded(c, x - 4, y - 4, w + 8, h + 8, r + 4);
-	set(c, kBlue, 0.32);
-	cairo_set_line_width(c, 4);
+	pico4_overlay::rounded(c, x + 1, y + 1, w - 2, h - 2, r);
+	set(c, kWhite, 0.22);
+	cairo_set_line_width(c, 2);
 	cairo_stroke(c);
 }
 
@@ -83,8 +84,8 @@ hover_ring(cairo_t *c, double x, double y, double w, double h, double r)
  */
 enum Icon
 {
-	kRight, kLeft, kUp, kCheck, kDownload, kInfo, kAlert, kRefresh, kLock, kEye, kWifi, kController, kLenses,
-	kStick, kStickV, kTrigger, kButtonIcon, kPlay, kMinus, kPlus, kIcons,
+	kRight, kLeft, kUp, kCheck, kDownload, kInfo, kAlert, kRefresh, kLock, kEye, kWifi, kController, kLenses, kSofa,
+	kStick, kStickV, kTrigger, kButtonIcon, kPlay, kMinus, kPlus, kGauge, kFloor, kIcons,
 };
 
 inline const char *
@@ -104,6 +105,7 @@ icon_path(Icon i)
 	    "M2.5 9.5a14 14 0 0 1 19 0M5.5 13a9.5 9.5 0 0 1 13 0M8.8 16.3a4.6 4.6 0 0 1 6.4 0M12 19.8v.01",
 	    "M7.5 7h9a4.5 4.5 0 0 1 4.5 4.5v3.2a3.3 3.3 0 0 1-5.9 2L13.7 15h-3.4l-1.4 1.7a3.3 3.3 0 0 1-5.9-2v-3.2A4.5 4.5 0 0 1 7.5 7ZM7.5 9.5v3.5M5.75 11.25h3.5M15.5 10.5v.01M17.5 12.5v.01",
 	    "M6.5 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM17.5 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM10.5 9h3M4 19h16M6.5 16.5 4 19l2.5 2.5M17.5 16.5 20 19l-2.5 2.5",
+	    "M5.5 10V7.5A2.5 2.5 0 0 1 8 5h8a2.5 2.5 0 0 1 2.5 2.5V10M5.5 10a2 2 0 0 0-2.5 2v5h18v-5a2 2 0 0 0-2.5-2c-1 0-1.5 1-1.5 2v1.5H7V12c0-1-.5-2-1.5-2ZM5.5 17v2M18.5 17v2",
 	    "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM9.5 9 6.5 12l3 3M14.5 9l3 3-3 3",
 	    "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM9 9.5l3-3 3 3M9 14.5l3 3 3-3",
 	    "M4 5h16M8.5 5c0 6.5 2.5 11.5 7.5 14.5h1.5c-3.2-3.4-4.8-8.2-5-14.5",
@@ -111,6 +113,8 @@ icon_path(Icon i)
 	    "M8 5.5v13l10.5-6.5Z",
 	    "M5 12h14",
 	    "M12 5v14M5 12h14",
+	    "M5.5 18.5a9 9 0 1 1 13 0M12 14l4-5.5M12 14v.01M5.5 18.5h2M16.5 18.5h2",
+	    "M7.5 9h9L21 20H3L7.5 9ZM12 9v11M5.3 14.4h13.4", // the floor
 	};
 	return paths[i];
 }
@@ -295,7 +299,7 @@ text_width(cairo_t *c, const std::string &text, double size, bool bold)
 	PangoLayout *layout = pango_cairo_create_layout(c);
 	PangoFontDescription *font = pango_font_description_from_string(pico4_text::kFamilies);
 	pango_font_description_set_absolute_size(font, size * PANGO_SCALE);
-	pango_font_description_set_weight(font, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL); // as drawn
+	pango_font_description_set_weight(font, bold ? pico4_text::kBoldWeight : PANGO_WEIGHT_NORMAL); // as drawn
 	pango_layout_set_font_description(layout, font);
 	pango_layout_set_text(layout, text.c_str(), -1);
 	int w, h;
@@ -325,8 +329,8 @@ struct Frame
 	double now = 0;               //!< for what moves (spinners, the caret)
 };
 
-//! The panel's corners, rounded as the client's window's.
-constexpr double kPanelR = 32;
+//! The panel's corners, as SteamVR's dashboard's.
+constexpr double kPanelR = 24;
 
 /*!
  * The panel's background, its corners round: outside them the panel is clear (SteamVR blends the
@@ -366,11 +370,11 @@ inline void
 topbar(cairo_t *c, const Frame &f, const std::string &title, const std::string &crumb, int back_id, Icon hint_icon,
        const std::string &hint, double progress = -1, double reserve = 0)
 {
-	set(c, kLine);
-	cairo_rectangle(c, 0, kTopbarH - 1, f.w, 1);
+	set(c, kNav);
+	cairo_rectangle(c, 0, 0, f.w, kTopbarH);
 	cairo_fill(c);
 	if (progress >= 0) {
-		set(c, kPrimary);
+		set(c, kBlue);
 		cairo_rectangle(c, 0, kTopbarH - 3, f.w * std::min(1.0, progress), 3);
 		cairo_fill(c);
 	}
@@ -379,7 +383,7 @@ topbar(cairo_t *c, const Frame &f, const std::string &title, const std::string &
 	if (back_id != PICO4_HIT_NONE) {
 		const double s = 56, bx = 20, by = mid - s / 2;
 		if (f.hover == back_id || f.pressed == back_id) {
-			fill_box(c, bx, by, s, s, 12, kHover);
+			fill_box(c, bx, by, s, s, kButtonR, kSelected);
 		}
 		icon(c, kLeft, bx + 14, by + 14, 28, f.hover == back_id ? kText : kMuted);
 		pico4_hits_add(f.hits, back_id, bx - 8, 0, s + 16, kTopbarH);
@@ -451,32 +455,30 @@ button(cairo_t *c, const Frame &f, int id, double x, double y, double w, const s
 	const bool hover = enabled && (f.hover == id || f.pressed == id);
 	Rgb back = kButton, ink = kText;
 	switch (kind) {
-	case kPrimaryKind:
-		back = hover ? kPrimaryHover : kPrimary;
-		ink = kWhite;
-		break;
+	case kPrimaryKind: ink = kWhite; break;
 	case kGhost:
-		back = kHover;
+		back = kButtonHover;
 		ink = hover ? kText : kMuted;
 		break;
 	case kUpdate:
-		back = kUpdateBg;
+		back = hover ? kUpdateLine : kUpdateBg;
 		ink = kUpdateText;
 		break;
 	default: back = hover ? kButtonHover : kButton; break;
 	}
 	const double alpha = enabled ? 1 : 0.45;
-	if (kind != kGhost || hover) {
+	if (kind == kPrimaryKind) {
+		// SteamVR's blue, lighter at its start.
+		const Rgb a = hover ? kPrimaryHover : kPrimary, b = hover ? kPrimaryHoverEnd : kPrimaryEnd;
+		cairo_pattern_t *g = cairo_pattern_create_linear(x, 0, x + w, 0);
+		cairo_pattern_add_color_stop_rgba(g, 0, a.r, a.g, a.b, alpha);
+		cairo_pattern_add_color_stop_rgba(g, 1, b.r, b.g, b.b, alpha);
+		pico4_overlay::rounded(c, x, y, w, h, kButtonR);
+		cairo_set_source(c, g);
+		cairo_fill(c);
+		cairo_pattern_destroy(g);
+	} else if (kind != kGhost || hover) {
 		fill_box(c, x, y, w, h, kButtonR, back, alpha);
-	}
-	if (kind == kSecondary || kind == kUpdate) {
-		pico4_overlay::rounded(c, x + 0.5, y + 0.5, w - 1, h - 1, kButtonR);
-		set(c, kind == kUpdate ? kUpdateLine : kLine, alpha);
-		cairo_set_line_width(c, 1);
-		cairo_stroke(c);
-	}
-	if (hover && kind != kGhost) {
-		hover_ring(c, x, y, w, h, kButtonR);
 	}
 	double cx = x + (w - content) / 2;
 	const Rgb dim = {ink.r * alpha + kBg.r * (1 - alpha), ink.g * alpha + kBg.g * (1 - alpha), ink.b * alpha + kBg.b * (1 - alpha)};
@@ -630,6 +632,43 @@ bar(cairo_t *c, double x, double y, double w, double fraction, double now, doubl
 	cairo_restore(c);
 }
 
+//! A switch, kSwitchW by kSwitchH, its left at @p x, centred on @p mid: blue with the knob at its end when on.
+constexpr double kSwitchW = 72, kSwitchH = 40;
+inline void
+toggle(cairo_t *c, double x, double mid, bool on, bool hover = false)
+{
+	const double r = kSwitchH / 2;
+	fill_box(c, x, mid - r, kSwitchW, kSwitchH, r, on ? (hover ? hex(0x47b4ff) : kBlue) : (hover ? hex(0x525b6a) : kTrack));
+	cairo_arc(c, on ? x + kSwitchW - r : x + r, mid, r - 5, 0, 2 * M_PI);
+	set(c, on ? kWhite : kPillText);
+	cairo_fill(c);
+}
+
+/*!
+ * A choice of one of @p count, SteamVR's segmented control: the labels side by side in one box, the
+ * chosen one on a lighter ground with a blue foot. Option i is control @p id0 + i.
+ */
+inline void
+segments(cairo_t *c, const Frame &f, int id0, const std::string *labels, int count, int chosen, double x, double y, double w,
+         double h, double size = kButtonText)
+{
+	fill_box(c, x, y, w, h, kButtonR, kSurface);
+	const double sw = w / count;
+	for (int i = 0; i < count; i++) {
+		const double sx = x + i * sw;
+		const bool hover = f.hover == id0 + i || f.pressed == id0 + i;
+		if (i == chosen || hover) {
+			fill_box(c, sx, y, sw, h, kButtonR, kSelected, i == chosen ? 1 : 0.55);
+		}
+		if (i == chosen) {
+			fill_box(c, sx + sw / 2 - 16, y + h - 6, 32, 3, 1.5, kBlue);
+		}
+		set(c, i == chosen ? kWhite : hover ? kText : kMuted);
+		pico4_text::draw(c, labels[i], sx + 4, y + h / 2 - size * 0.62, sw - 8, size, i == chosen, pico4_text::kCenter);
+		pico4_hits_add(f.hits, id0 + i, sx, y, sw, h);
+	}
+}
+
 //! A list's scroll track at the group's right edge: where the @p visible rows from @p first are, of @p count.
 inline void
 scroll_track(cairo_t *c, double x, double y, double h, int first, int visible, int count)
@@ -646,7 +685,7 @@ scroll_track(cairo_t *c, double x, double y, double h, int first, int visible, i
 inline void
 tick_box(cairo_t *c, double x, double y, double size, bool checked, Rgb ink)
 {
-	pico4_overlay::rounded(c, x + 1, y + 1, size - 2, size - 2, 8);
+	pico4_overlay::rounded(c, x + 1, y + 1, size - 2, size - 2, 5);
 	set(c, ink);
 	cairo_set_line_width(c, 2.5);
 	cairo_stroke(c);

@@ -6,6 +6,72 @@
 # "\n" breaks a line; %s is filled in, in order.
 
 [english]
+unit_mm = mm
+nav_lenses = Lenses
+predict_text = Higher follows the head sooner; the picture may tremble.
+clarity_label = Sharpness in games
+lens_keep_text = Lenses knocked away, by your nose for one, go back by themselves.
+lens_keep = Keep the distance
+clocks_title = Overclocking
+clocks_decoder = Stream decoder, MHz
+clocks_big = Fast cores (3), MHz
+clocks_prime = Fastest core, MHz
+clocks_gpu = Graphics, MHz
+clocks_now = now %s
+clocks_stock = stock %s
+clocks_apply = Apply
+clocks_back = Stock clocks
+clocks_off = Stock clocks run now. Your preset is kept.
+clocks_on = Your preset runs until the next restart.
+clocks_changed = Changed: press Apply.
+clocks_wait = The decoder follows once you leave the stream.
+clocks_hot = Too hot: the stock clocks are back.
+clocks_none = The clocks' service does not answer.
+clocks_heat_cpu = Processor
+clocks_heat_gpu = Graphics
+clocks_heat_decoder = Decoder
+clocks_heat_battery = Battery
+clocks_heat_fan = Fan, rpm
+sofa_title = Furniture
+sofa_text = Shows your sofa, table or bed over any VR picture. You see the room while marking: hold the trigger and paint over a piece with the laser, or trace around it and the inside fills in. The grip button erases, A changes the color of the piece you point at; hold A to move them all. SteamVR's own room setup asks for them too.
+sofa_mark = Mark furniture
+sofa_again = Change the marking
+sofa_none = Not marked in this room yet.
+sofa_marked = Marked in this room.
+sofa_marking = Trigger: paint. Grip: erase. A: color. B: done.
+sofa_show = Show furniture
+sofa_show_text = Outlines on the floor, joined to the play area.
+sofa_fill = Fill
+sofa_fill_text = Tints the inside of each piece; without it only the outline stays.
+floor_title = Floor
+floor_text = Sets the floor by a controller lying on it. Press the button, lay a controller on the floor, let go and lean down to it. In two seconds the floor is set.
+floor_measure = Measure with a controller
+floor_again = Measure again
+floor_cancel = Cancel
+floor_none = Not measured yet.
+floor_wait = Lay a controller on the floor and lean down to it.
+floor_done = The floor is set. It moved by %s mm.
+floor_failed = No controller was seen lying on the floor.
+floor_off = Switch on Furniture first: its program measures the floor.
+floor_up = 1 mm up
+floor_down = 1 mm down
+floor_undo = As it was
+hands_on = Hand tracking
+hands_on_text = Your hands take over once a controller lies still for two seconds.
+hands_always = Always show the hands
+hands_always_text = Off: only while the menu is open.
+hands_bones = Thin skeleton
+hands_bones_text = Lines instead of the glass hand.
+clarity_title = Graphics
+clarity_text = How large SteamVR draws the picture in the headset's own games; the display enlarges it. Less is softer and leaves more of the graphics chip to games
+clarity_running = This is what runs now.
+clarity_restart = Counts from the next start of SteamOS.
+clarity_failed = The choice could not be saved.
+predict_title = Head prediction, ms
+night_title = Night vision
+night_text = Black and white, from the tracking cameras, in place of the see-through camera. Sees in the dark.
+background_title = SteamVR background
+background_text = Horizon, lights and the floor under menus and games. Without it games get more of the graphics chip.
 setup_language_note = Steam starts in this language.
 setup_timezone_note = The headset's clock and Steam use this time zone.
 setup_timezone_failed = The time zone could not be set.
@@ -99,6 +165,7 @@ pair_can_point_left = Your left controller can point now.
 pair_can_point_right = Your right controller can point now.
 
 [german]
+nav_lenses = Linsen
 setup_language_note = Steam startet in dieser Sprache.
 setup_timezone_note = Die Uhr des Headsets und Steam verwenden diese Zeitzone.
 setup_timezone_failed = Die Zeitzone konnte nicht eingestellt werden.
@@ -192,6 +259,7 @@ pair_can_point_left = Dein linker Controller kann jetzt zeigen.
 pair_can_point_right = Dein rechter Controller kann jetzt zeigen.
 
 [french]
+nav_lenses = Lentilles
 setup_language_note = Steam démarrera dans cette langue.
 setup_timezone_note = L'horloge du casque et Steam utilisent ce fuseau horaire.
 setup_timezone_failed = Le fuseau horaire n'a pas pu être défini.
@@ -285,6 +353,7 @@ pair_can_point_left = Votre manette gauche peut maintenant pointer.
 pair_can_point_right = Votre manette droite peut maintenant pointer.
 
 [spanish]
+nav_lenses = Lentes
 setup_language_note = Steam se iniciará en este idioma.
 setup_timezone_note = El reloj de las gafas y Steam usan esta zona horaria.
 setup_timezone_failed = No se ha podido establecer la zona horaria.
@@ -378,6 +447,7 @@ pair_can_point_left = Ya puedes apuntar con el mando izquierdo.
 pair_can_point_right = Ya puedes apuntar con el mando derecho.
 
 [latam]
+nav_lenses = Lentes
 setup_language_note = Steam se iniciará en este idioma.
 setup_timezone_note = El reloj del visor y Steam usan esta zona horaria.
 setup_timezone_failed = No se pudo establecer la zona horaria.
@@ -471,6 +541,7 @@ pair_can_point_left = Ya puedes apuntar con el control izquierdo.
 pair_can_point_right = Ya puedes apuntar con el control derecho.
 
 [italian]
+nav_lenses = Lenti
 setup_language_note = Steam si avvierà in questa lingua.
 setup_timezone_note = L'orologio del visore e Steam usano questo fuso orario.
 setup_timezone_failed = Impossibile impostare il fuso orario.
@@ -564,6 +635,7 @@ pair_can_point_left = Ora puoi puntare con il controller sinistro.
 pair_can_point_right = Ora puoi puntare con il controller destro.
 
 [brazilian]
+nav_lenses = Lentes
 setup_language_note = O Steam vai iniciar neste idioma.
 setup_timezone_note = O relógio do headset e o Steam usam este fuso horário.
 setup_timezone_failed = Não foi possível definir o fuso horário.
@@ -657,6 +729,7 @@ pair_can_point_left = Seu controle esquerdo já pode apontar.
 pair_can_point_right = Seu controle direito já pode apontar.
 
 [portuguese]
+nav_lenses = Lentes
 setup_language_note = O Steam vai iniciar neste idioma.
 setup_timezone_note = O relógio do visor e o Steam utilizam este fuso horário.
 setup_timezone_failed = Não foi possível definir o fuso horário.
@@ -750,6 +823,7 @@ pair_can_point_left = O seu comando esquerdo já pode apontar.
 pair_can_point_right = O seu comando direito já pode apontar.
 
 [dutch]
+nav_lenses = Lenzen
 setup_language_note = Steam start in deze taal.
 setup_timezone_note = De klok van de headset en Steam gebruiken deze tijdzone.
 setup_timezone_failed = De tijdzone kon niet worden ingesteld.
@@ -843,6 +917,7 @@ pair_can_point_left = Je linkercontroller kan nu aanwijzen.
 pair_can_point_right = Je rechtercontroller kan nu aanwijzen.
 
 [danish]
+nav_lenses = Linser
 setup_language_note = Steam starter på dette sprog.
 setup_timezone_note = Headsettets ur og Steam bruger denne tidszone.
 setup_timezone_failed = Tidszonen kunne ikke indstilles.
@@ -936,6 +1011,7 @@ pair_can_point_left = Din venstre controller kan pege nu.
 pair_can_point_right = Din højre controller kan pege nu.
 
 [swedish]
+nav_lenses = Linser
 setup_language_note = Steam startar på det här språket.
 setup_timezone_note = Headsetets klocka och Steam använder den här tidszonen.
 setup_timezone_failed = Det gick inte att ställa in tidszonen.
@@ -1029,6 +1105,7 @@ pair_can_point_left = Din vänstra handkontroll kan peka nu.
 pair_can_point_right = Din högra handkontroll kan peka nu.
 
 [norwegian]
+nav_lenses = Linser
 setup_language_note = Steam starter på dette språket.
 setup_timezone_note = Klokken i headsettet og Steam bruker denne tidssonen.
 setup_timezone_failed = Kunne ikke angi tidssonen.
@@ -1122,6 +1199,7 @@ pair_can_point_left = Den venstre kontrolleren din kan peke nå.
 pair_can_point_right = Den høyre kontrolleren din kan peke nå.
 
 [finnish]
+nav_lenses = Linssit
 setup_language_note = Steam käynnistyy tällä kielellä.
 setup_timezone_note = Lasien kello ja Steam käyttävät tätä aikavyöhykettä.
 setup_timezone_failed = Aikavyöhykettä ei voitu asettaa.
@@ -1215,6 +1293,7 @@ pair_can_point_left = Vasen ohjaimesi voi nyt osoittaa.
 pair_can_point_right = Oikea ohjaimesi voi nyt osoittaa.
 
 [polish]
+nav_lenses = Soczewki
 setup_language_note = Steam uruchomi się w tym języku.
 setup_timezone_note = Zegar gogli i Steam używają tej strefy czasowej.
 setup_timezone_failed = Nie udało się ustawić strefy czasowej.
@@ -1308,6 +1387,7 @@ pair_can_point_left = Lewy kontroler może już wskazywać.
 pair_can_point_right = Prawy kontroler może już wskazywać.
 
 [czech]
+nav_lenses = Čočky
 setup_language_note = Steam se spustí v tomto jazyce.
 setup_timezone_note = Hodiny headsetu a Steam používají toto časové pásmo.
 setup_timezone_failed = Časové pásmo se nepodařilo nastavit.
@@ -1401,6 +1481,7 @@ pair_can_point_left = Levým ovladačem teď můžete ukazovat.
 pair_can_point_right = Pravým ovladačem teď můžete ukazovat.
 
 [hungarian]
+nav_lenses = Lencsék
 setup_language_note = A Steam ezen a nyelven indul el.
 setup_timezone_note = A headset órája és a Steam ezt az időzónát használja.
 setup_timezone_failed = Az időzónát nem sikerült beállítani.
@@ -1494,6 +1575,7 @@ pair_can_point_left = A bal kontrollereddel most már mutathatsz.
 pair_can_point_right = A jobb kontrollereddel most már mutathatsz.
 
 [romanian]
+nav_lenses = Lentile
 setup_language_note = Steam va porni în această limbă.
 setup_timezone_note = Ceasul ochelarilor și Steam folosesc acest fus orar.
 setup_timezone_failed = Fusul orar nu a putut fi setat.
@@ -1587,6 +1669,8 @@ pair_can_point_left = Controlerul stâng poate indica acum.
 pair_can_point_right = Controlerul drept poate indica acum.
 
 [bulgarian]
+unit_mm = мм
+nav_lenses = Лещи
 setup_language_note = Steam ще стартира на този език.
 setup_timezone_note = Часовникът на очилата и Steam използват тази часова зона.
 setup_timezone_failed = Часовата зона не можа да бъде зададена.
@@ -1680,6 +1764,72 @@ pair_can_point_left = Вече можете да сочите с левия ко
 pair_can_point_right = Вече можете да сочите с десния контролер.
 
 [russian]
+unit_mm = мм
+nav_lenses = Линзы
+predict_text = Больше: картинка быстрее следует за головой, но может подрагивать.
+clarity_label = Чёткость в играх
+lens_keep_text = Если линзы сдвинутся от толчка, например о нос, они сами вернутся на место.
+lens_keep = Держать расстояние
+clocks_title = Разгон
+clocks_decoder = Декодер стрима, МГц
+clocks_big = Быстрые ядра (3), МГц
+clocks_prime = Самое быстрое ядро, МГц
+clocks_gpu = Графика, МГц
+clocks_now = сейчас %s
+clocks_stock = штатно %s
+clocks_apply = Применить
+clocks_back = Вернуть штатные
+clocks_off = Сейчас штатные частоты. Пресет сохранён.
+clocks_on = Пресет работает до перезагрузки.
+clocks_changed = Есть изменения: нажми «Применить».
+clocks_wait = Декодер переключится после выхода из стрима.
+clocks_hot = Перегрев: вернул штатные частоты.
+clocks_none = Служба разгона не отвечает.
+clocks_heat_cpu = Процессор
+clocks_heat_gpu = Графика
+clocks_heat_decoder = Декодер
+clocks_heat_battery = Батарея
+clocks_heat_fan = Вентилятор, об/мин
+sofa_title = Мебель
+sofa_text = Показывает диван, стол или кровать поверх любой VR-картинки. При разметке видно комнату: курок закрашивает лучом, а если обвести предмет, внутри зальётся само. Боковая кнопка стирает, A меняет цвет предмета под лучом, а с удержанием двигает всё. То же есть в настройке зоны SteamVR.
+sofa_mark = Разметить мебель
+sofa_again = Изменить разметку
+sofa_none = В этой комнате ещё не размечено.
+sofa_marked = В этой комнате размечено.
+sofa_marking = Курок: красить. Боковая: стереть. A: цвет. B: закончить.
+sofa_show = Показывать мебель
+sofa_show_text = Контуры на полу, состыкованные с игровой зоной.
+sofa_fill = Заливка
+sofa_fill_text = Закрашивает предметы внутри; без неё остаётся только контур.
+floor_title = Пол
+floor_text = Ставит уровень пола по контроллеру, который на нём лежит. Нажми кнопку, положи контроллер на пол, отпусти и наклонись к нему. Через две секунды пол встанет на место.
+floor_measure = Измерить контроллером
+floor_again = Измерить ещё раз
+floor_cancel = Отмена
+floor_none = Ещё не измерено.
+floor_wait = Положи контроллер на пол и наклонись к нему.
+floor_done = Пол выставлен. Сдвиг %s мм.
+floor_failed = Контроллер на полу не увидел.
+floor_off = Сначала включи «Мебель»: пол измеряет её программа.
+floor_up = Выше на 1 мм
+floor_down = Ниже на 1 мм
+floor_undo = Как было
+hands_on = Трекинг рук
+hands_on_text = Рука включается, когда её контроллер пролежал две секунды.
+hands_always = Показывать всегда
+hands_always_text = Выключено: только при открытом меню.
+hands_bones = Тонкий скелет
+hands_bones_text = Линии вместо стеклянной руки.
+clarity_title = Графика
+clarity_text = В каком размере SteamVR рисует картинку в играх на самом шлеме, экран её растягивает. Меньше: мягче, но играм остаётся больше видеоядра
+clarity_running = Сейчас работает этот размер.
+clarity_restart = Вступит в силу после перезапуска SteamOS.
+clarity_failed = Не удалось сохранить выбор.
+predict_title = Предсказание головы, мс
+night_title = Ночное зрение
+night_text = Чёрно-белый вид с камер трекинга вместо сквозной камеры. Видит в темноте.
+background_title = Фон SteamVR
+background_text = Горизонт, сияние и пол под меню и играми. Без фона играм достаётся больше видеокарты.
 setup_language_note = Steam запустится на этом языке.
 setup_timezone_note = Часы гарнитуры и Steam используют этот часовой пояс.
 setup_timezone_failed = Не удалось задать часовой пояс.
@@ -1773,6 +1923,8 @@ pair_can_point_left = Теперь левым контроллером можн�
 pair_can_point_right = Теперь правым контроллером можно указывать.
 
 [ukrainian]
+unit_mm = мм
+nav_lenses = Лінзи
 setup_language_note = Steam запуститься цією мовою.
 setup_timezone_note = Годинник гарнітури та Steam використовують цей часовий пояс.
 setup_timezone_failed = Не вдалося встановити часовий пояс.
@@ -1866,6 +2018,7 @@ pair_can_point_left = Тепер лівим контролером можна в
 pair_can_point_right = Тепер правим контролером можна вказувати.
 
 [greek]
+nav_lenses = Φακοί
 setup_language_note = Το Steam θα ξεκινήσει σε αυτή τη γλώσσα.
 setup_timezone_note = Το ρολόι του σετ και το Steam χρησιμοποιούν αυτή τη ζώνη ώρας.
 setup_timezone_failed = Δεν ήταν δυνατός ο ορισμός της ζώνης ώρας.
@@ -1959,6 +2112,7 @@ pair_can_point_left = Το αριστερό χειριστήριο μπορεί 
 pair_can_point_right = Το δεξί χειριστήριο μπορεί τώρα να δείχνει.
 
 [turkish]
+nav_lenses = Lensler
 setup_language_note = Steam bu dilde başlayacak.
 setup_timezone_note = Başlığın saati ve Steam bu saat dilimini kullanır.
 setup_timezone_failed = Saat dilimi ayarlanamadı.
@@ -2052,6 +2206,7 @@ pair_can_point_left = Sol kumandanız artık işaret edebilir.
 pair_can_point_right = Sağ kumandanız artık işaret edebilir.
 
 [arabic]
+nav_lenses = العدسات
 setup_language_note = سيبدأ Steam بهذه اللغة.
 setup_timezone_note = تستخدم ساعة النظارة وSteam هذه المنطقة الزمنية.
 setup_timezone_failed = تعذّر ضبط المنطقة الزمنية.
@@ -2145,6 +2300,7 @@ pair_can_point_left = يمكنك الآن التأشير بوحدة التحكم
 pair_can_point_right = يمكنك الآن التأشير بوحدة التحكم اليمنى.
 
 [japanese]
+nav_lenses = レンズ
 setup_language_note = Steam はこの言語で起動します。
 setup_timezone_note = ヘッドセットの時計と Steam はこのタイムゾーンを使います。
 setup_timezone_failed = タイムゾーンを設定できませんでした。
@@ -2238,6 +2394,7 @@ pair_can_point_left = 左コントローラーでポイントできるように�
 pair_can_point_right = 右コントローラーでポイントできるようになりました。
 
 [koreana]
+nav_lenses = 렌즈
 setup_language_note = Steam이 이 언어로 시작됩니다.
 setup_timezone_note = 헤드셋의 시계와 Steam은 이 시간대를 사용합니다.
 setup_timezone_failed = 시간대를 설정할 수 없습니다.
@@ -2331,6 +2488,7 @@ pair_can_point_left = 이제 왼쪽 컨트롤러로 가리킬 수 있습니다.
 pair_can_point_right = 이제 오른쪽 컨트롤러로 가리킬 수 있습니다.
 
 [schinese]
+nav_lenses = 镜片
 setup_language_note = Steam 将以此语言启动。
 setup_timezone_note = 头显的时钟和 Steam 使用此时区。
 setup_timezone_failed = 无法设置时区。
@@ -2424,6 +2582,7 @@ pair_can_point_left = 你的左手柄现在可以指向了。
 pair_can_point_right = 你的右手柄现在可以指向了。
 
 [tchinese]
+nav_lenses = 鏡片
 setup_language_note = Steam 將以此語言啟動。
 setup_timezone_note = 頭戴裝置的時鐘和 Steam 會使用此時區。
 setup_timezone_failed = 無法設定時區。
@@ -2517,6 +2676,7 @@ pair_can_point_left = 你的左控制器現在可以指向了。
 pair_can_point_right = 你的右控制器現在可以指向了。
 
 [thai]
+nav_lenses = เลนส์
 setup_language_note = Steam จะเริ่มในภาษานี้
 setup_timezone_note = นาฬิกาของแว่นและ Steam ใช้เขตเวลานี้
 setup_timezone_failed = ไม่สามารถตั้งค่าเขตเวลาได้
@@ -2610,6 +2770,7 @@ pair_can_point_left = คอนโทรลเลอร์ซ้ายของ�
 pair_can_point_right = คอนโทรลเลอร์ขวาของคุณชี้ได้แล้ว
 
 [vietnamese]
+nav_lenses = Thấu kính
 setup_language_note = Steam sẽ khởi động bằng ngôn ngữ này.
 setup_timezone_note = Đồng hồ của kính và Steam dùng múi giờ này.
 setup_timezone_failed = Không thể đặt múi giờ.
@@ -2703,6 +2864,7 @@ pair_can_point_left = Tay cầm trái của bạn giờ đã có thể trỏ.
 pair_can_point_right = Tay cầm phải của bạn giờ đã có thể trỏ.
 
 [indonesian]
+nav_lenses = Lensa
 setup_language_note = Steam akan dimulai dalam bahasa ini.
 setup_timezone_note = Jam headset dan Steam menggunakan zona waktu ini.
 setup_timezone_failed = Zona waktu tidak dapat diatur.
@@ -2796,6 +2958,7 @@ pair_can_point_left = Kontroler kiri Anda kini bisa menunjuk.
 pair_can_point_right = Kontroler kanan Anda kini bisa menunjuk.
 
 [malay]
+nav_lenses = Kanta
 setup_language_note = Steam akan bermula dalam bahasa ini.
 setup_timezone_note = Jam set kepala dan Steam menggunakan zon waktu ini.
 setup_timezone_failed = Zon waktu tidak dapat ditetapkan.

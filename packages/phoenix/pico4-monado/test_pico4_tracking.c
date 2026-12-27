@@ -12,6 +12,7 @@
 
 #include "pico4_blemcu.h"
 #include "pico4_cam.h"
+#include "pico4_night.h"
 #include "pico4_passthrough.h"
 #include "pico4_roomview.h"
 #include "pico4_station.h"
@@ -219,6 +220,18 @@ test_station_vibrate(void)
 }
 
 // Same structure as the factory files; made-up numbers of the same magnitude.
+//! The RGB camera's calibration as the factory writes it, with made-up values.
+static const char rgb_yaml[] = "T_BS:\n"
+                               "  data: [ 0.0, -1.0, 0.0, 0.05,\n"
+                               "          -1.0, 0.0, 0.0, -0.02,\n"
+                               "          0.0, 0.0, -1.0, 0.01,\n"
+                               "          0.0, 0.0, 0.0, 1.0]\n"
+                               "resolution: [2328, 1748]\n"
+                               "camera_model: omni\n"
+                               "intrinsics: [0.77,1550.0,1551.0,1160.0,875.0]\n"
+                               "distortion_model: fisheye62\n"
+                               "distortion_coefficients: [0.1,-0.05,0.02,-0.01,0.003,-0.0005,0.0002,-0.0001]";
+
 static const char *yaml = "%YAML:1.0\n"
                           "sensor_type: camera\n"
                           "T_BS:\n"
@@ -276,16 +289,6 @@ test_calibration(void)
 	// The RGB camera's model: omni with PICO's fisheye62 (k1..k6 on the angle of the
 	// omni-normalised point, tangential terms on that point). Made-up values; the expected
 	// pixel comes from an independent evaluation of the same formula.
-	static const char rgb_yaml[] = "T_BS:\n"
-	                               "  data: [ 0.0, -1.0, 0.0, 0.05,\n"
-	                               "          -1.0, 0.0, 0.0, -0.02,\n"
-	                               "          0.0, 0.0, -1.0, 0.01,\n"
-	                               "          0.0, 0.0, 0.0, 1.0]\n"
-	                               "resolution: [2328, 1748]\n"
-	                               "camera_model: omni\n"
-	                               "intrinsics: [0.77,1550.0,1551.0,1160.0,875.0]\n"
-	                               "distortion_model: fisheye62\n"
-	                               "distortion_coefficients: [0.1,-0.05,0.02,-0.01,0.003,-0.0005,0.0002,-0.0001]";
 	struct pico4_tcam_omni rgb;
 	EXPECT(pico4_tcam_parse_yaml(rgb_yaml, &rgb));
 	EXPECT(rgb.distortion == PICO4_TCAM_FISHEYE62 && rgb.width == 2328 && rgb.height == 1748);
@@ -565,6 +568,88 @@ test_set_assembly(void)
 	EXPECT(pico4_cam_assembly_add(&a, 3, 182 * ms, window, 4, &dropped) == PICO4_CAM_SET_COMPLETE);
 }
 
+//! 60 frames a second, scene and LED exposures in turn, each centred on its pulse; with @p behind each frame carries the
+//! start of the next one. Whether the check speaks up within @p frames.
+static bool
+stamps_found_behind(int behind, unsigned scene_lines, unsigned led_lines, int frames, int64_t jitter_ns)
+{
+	const int64_t line = 19069, pulse = 16666667;
+	struct pico4_cam_stamp_check c = {0};
+	bool found = false;
+	for (int i = 0; i < frames; i++) {
+		int j = i + behind;
+		unsigned lines[2] = {led_lines, scene_lines + (unsigned)(i % 7)}; // the auto exposure moves a little
+		struct pico4_cam_meta m = {32, lines[i & 1], i & 1 ? PICO4_CAM_PHASE_SCENE : PICO4_CAM_PHASE_LEDS, 5};
+		int64_t sof = 1000000000 + j * pulse + (int64_t)lines[j & 1] * line / 2 + (i % 3 - 1) * jitter_ns;
+		found = pico4_cam_stamp_check_add(&c, sof, &m, line) || found;
+	}
+	return found;
+}
+
+static void
+test_stamps(void)
+{
+	// In step: never, at any exposure; one buffer behind: found within 2.7 s.
+	for (unsigned lines = 60; lines <= 737; lines += 61) {
+		EXPECT(!stamps_found_behind(0, lines, 13, 6000, 20000));
+		EXPECT(!stamps_found_behind(1, lines, 13, 90, 20000)); // one answer alone is not enough
+		EXPECT(stamps_found_behind(1, lines, 13, 160, 20000));
+	}
+	// Too short to tell, and no LED frames at all: silent.
+	EXPECT(!stamps_found_behind(1, 20, 13, 6000, 20000));
+	struct pico4_cam_stamp_check c = {0};
+	struct pico4_cam_meta scene = {32, 700, PICO4_CAM_PHASE_SCENE, 5};
+	for (int i = 0; i < 500; i++) {
+		EXPECT(!pico4_cam_stamp_check_add(&c, 1000 + i * (int64_t)33333333, &scene, 19069));
+	}
+	// A gap (a sleep, lost frames) in the middle does not count.
+	struct pico4_cam_meta led = {32, 13, PICO4_CAM_PHASE_LEDS, 5};
+	memset(&c, 0, sizeof(c));
+	for (int64_t i = 0, t = 0; i < 400; i++) {
+		t += i % 2 ? 90000000 : 5000000;
+		EXPECT(!pico4_cam_stamp_check_add(&c, t, i % 2 ? &scene : &led, 19069));
+	}
+}
+
+//! @p seconds of four cameras at 60 a second, those in the bit mask @p half with the scene's exposures alone. The slot named, or -1.
+static int
+phases_seen(unsigned half, bool leds, double seconds)
+{
+	struct pico4_cam_phase_watch w = {0};
+	for (int i = 0; i < (int)(seconds * 60); i++) {
+		for (int slot = 0; slot < PICO4_CAM_NUM; slot++) {
+			bool scene = i & 1;
+			if (!scene && (!leds || (half >> slot & 1))) {
+				continue;
+			}
+			int r = pico4_cam_phase_watch_add(&w, slot, scene, 1000000000ll + i * 16666667ll);
+			if (r >= 0) {
+				return r;
+			}
+		}
+	}
+	return -1;
+}
+
+static void
+test_phases(void)
+{
+	EXPECT(phases_seen(0, true, 60) == -1);    // all of them get both
+	EXPECT(phases_seen(0, false, 60) == -1);   // the station makes no second exposure: not a fault
+	EXPECT(phases_seen(1 << 0, true, 1.0) == 0);
+	EXPECT(phases_seen(1 << 3, true, 1.0) == 3);
+	EXPECT(phases_seen(1 << 0 | 1 << 2, true, 1.0) == 0); // seen on 27.12.2026: two of the four
+	// A camera that starts late is no fault.
+	struct pico4_cam_phase_watch w = {0};
+	for (int i = 0; i < 90; i++) {
+		for (int slot = 0; slot < PICO4_CAM_NUM; slot++) {
+			if (slot != 1 || i >= 30) {
+				EXPECT(pico4_cam_phase_watch_add(&w, slot, i & 1, 5 + i * 16666667ll) == -1);
+			}
+		}
+	}
+}
+
 static void
 test_set_identity(void)
 {
@@ -803,6 +888,102 @@ test_roomview(void)
 	rmdir(path);
 	snprintf(path, sizeof(path), "%s/pvr", dir);
 	rmdir(path);
+	rmdir(dir);
+}
+
+/*!
+ * Night vision (pico4_night.h): while pico-night is alive its frames take the RGB camera's place in the
+ * room view, in that camera's shape, and nobody wants the RGB camera; after it, that camera is wanted again.
+ */
+static void
+test_night(void)
+{
+	char dir[] = "/tmp/pico4-night-test-XXXXXX", path[512], night_path[512];
+	EXPECT(mkdtemp(dir) != NULL);
+	const char *const parts[] = {"pvr", "pvr/mav0", "pvr/mav0/cam2", "pvr/mav0/cam3", "pvr/mav0/cam4"};
+	for (int i = 0; i < 5; i++) {
+		snprintf(path, sizeof(path), "%s/%s", dir, parts[i]);
+		mkdir(path, 0700);
+		if (i >= 2) {
+			snprintf(path, sizeof(path), "%s/%s/sensor.yaml", dir, parts[i]);
+			FILE *f = fopen(path, "w");
+			EXPECT(f != NULL);
+			fputs(i == 4 ? rgb_yaml : yaml, f);
+			fclose(f);
+		}
+	}
+	const double down[3] = {0, 0, -1};
+	const double head[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+	struct pico4_passthrough *p = pico4_passthrough_create(dir, down, head);
+	EXPECT(p != NULL && pico4_passthrough_use_rgb(p, dir, head));
+	snprintf(night_path, sizeof(night_path), "%s/night", dir);
+	pico4_passthrough_night_path(p, night_path);
+	snprintf(path, sizeof(path), "%s/roomview", dir);
+	EXPECT(pico4_passthrough_export(p, path, fixed_pose, NULL));
+	int fd = open(path, O_RDWR);
+	struct pico4_roomview *rv = mmap(NULL, sizeof(*rv), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	close(fd);
+	EXPECT(rv != MAP_FAILED && rv->format == PICO4_ROOMVIEW_FORMAT_NV12);
+	fd = open(night_path, O_RDWR | O_CREAT, 0600);
+	EXPECT(fd >= 0 && ftruncate(fd, sizeof(struct pico4_night)) == 0);
+	struct pico4_night *night = mmap(NULL, sizeof(*night), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	close(fd);
+	EXPECT(night != MAP_FAILED);
+
+	// The room view opens without pico-night: the RGB camera is wanted.
+	__atomic_store_n(&rv->producer_ns, now_ns(), __ATOMIC_RELEASE);
+	__atomic_store_n(&rv->requested, 1u, __ATOMIC_RELEASE);
+	for (int i = 0; i < 300 && !pico4_passthrough_rgb_wanted(p); i++) {
+		usleep(1000);
+	}
+	EXPECT(pico4_passthrough_rgb_wanted(p) && pico4_passthrough_streaming(p));
+	// pico-night runs: the cameras are still shown, the RGB camera is not wanted.
+	__atomic_store_n(&night->alive_ns, now_ns(), __ATOMIC_RELEASE);
+	__atomic_store_n(&night->magic, PICO4_NIGHT_MAGIC, __ATOMIC_RELEASE);
+	for (int i = 0; i < 900 && pico4_passthrough_rgb_wanted(p); i++) {
+		usleep(1000);
+	}
+	EXPECT(!pico4_passthrough_rgb_wanted(p) && pico4_passthrough_streaming(p));
+	EXPECT(__atomic_load_n(&rv->frames_written, __ATOMIC_ACQUIRE) == 0);
+	for (uint64_t n = 1; n <= 2; n++) {
+		struct pico4_night_frame *f = &night->frames[(n - 1) % PICO4_NIGHT_FRAMES];
+		f->timestamp_ns = 1000 + (int64_t)n;
+		f->exposure_us = 77;
+		memset(f->luma, 40 + (int)n, sizeof(f->luma));
+		__atomic_store_n(&f->sequence, n, __ATOMIC_RELEASE);
+		__atomic_store_n(&night->alive_ns, now_ns(), __ATOMIC_RELEASE);
+		__atomic_store_n(&rv->producer_ns, now_ns(), __ATOMIC_RELEASE);
+		__atomic_store_n(&night->frames_written, n, __ATOMIC_RELEASE);
+		for (int i = 0; i < 500 && __atomic_load_n(&rv->frames_written, __ATOMIC_ACQUIRE) < n; i++) {
+			usleep(1000);
+		}
+		const struct pico4_roomview_frame *g = &rv->frames[n - 1];
+		EXPECT(__atomic_load_n(&g->sequence, __ATOMIC_ACQUIRE) == n);
+		EXPECT(g->timestamp_ns == 1000 + (int64_t)n && g->exposure_us == 77 && g->pose_valid == 1);
+		EXPECT(g->tracking_from_head[11] == (double)n);
+		EXPECT(g->pixels[0] == 40 + n && g->pixels[sizeof(f->luma) - 1] == 40 + n);
+		EXPECT(g->pixels[sizeof(f->luma)] == 128 && g->pixels[PICO4_ROOMVIEW_BYTES - 1] == 128);
+	}
+	// It stops: the RGB camera again.
+	__atomic_store_n(&night->alive_ns, now_ns() - 2 * PICO4_NIGHT_TIMEOUT_NS, __ATOMIC_RELEASE);
+	for (int i = 0; i < 500 && !pico4_passthrough_rgb_wanted(p); i++) {
+		__atomic_store_n(&rv->producer_ns, now_ns(), __ATOMIC_RELEASE);
+		usleep(1000);
+	}
+	EXPECT(pico4_passthrough_rgb_wanted(p));
+	pico4_passthrough_destroy(&p);
+	munmap(rv, sizeof(*rv));
+	munmap(night, sizeof(*night));
+	unlink(path);
+	unlink(night_path);
+	for (int i = 4; i >= 0; i--) {
+		if (i >= 2) {
+			snprintf(path, sizeof(path), "%s/%s/sensor.yaml", dir, parts[i]);
+			unlink(path);
+		}
+		snprintf(path, sizeof(path), "%s/%s", dir, parts[i]);
+		rmdir(path);
+	}
 	rmdir(dir);
 }
 
@@ -1123,10 +1304,13 @@ main(void)
 	test_meta();
 	test_median();
 	test_set_assembly();
+	test_stamps();
+	test_phases();
 	test_set_identity();
 	test_rgb_convert();
 	test_passthrough();
 	test_roomview();
+	test_night();
 	if (failures != 0) {
 		fprintf(stderr, "%d failure(s)\n", failures);
 		return 1;
