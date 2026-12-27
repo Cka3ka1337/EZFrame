@@ -36,7 +36,7 @@
 
 struct pico4_roomview_frame
 {
-	uint64_t sequence;    //!< The driver's scene set count, from 1; 0 while written.
+	uint64_t sequence;    //!< The frame's number, from 1; 0 while written.
 	int64_t timestamp_ns; //!< The middle of the exposure.
 	uint32_t exposure_us;
 	uint32_t pose_valid;

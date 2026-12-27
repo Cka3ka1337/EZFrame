@@ -7,8 +7,8 @@
  *   pico4-steamvr-switch roomview on|off       the room view, as the dashboard's camera button
  *                                              switches it (the compositor's system layer, through
  *                                              vrclient's mailbox client)
- *   pico4-steamvr-switch dashboard off         closes the dashboard, as its system button does (the
- *                                              system UI's dashboard mailbox)
+ *   pico4-steamvr-switch dashboard on|off      opens or closes the dashboard, as its system button does
+ *                                              (the system UI's dashboard mailbox)
  *   pico4-steamvr-switch keyboard on           starts SteamVR's keyboard, as the open dashboard does
  *   pico4-steamvr-switch expect-steam on|off   /settings/dashboard/expectSteam: SteamVR's loading
  *                                              spinner and, after 120 s, its error while Steam is not up
@@ -16,6 +16,7 @@
 #include "pico4_overlay.hpp"
 
 #include <cstring>
+#include <initializer_list>
 
 /*
  * vrclient's mailbox client (IVRMailbox_002), as SteamVR's own processes use it: open a mailbox,
@@ -42,9 +43,9 @@ using pico4_switch::Mailbox;
 
 volatile sig_atomic_t g_stop;
 
-//! One message to one of SteamVR's mailboxes; 0 when it left.
+//! Messages to one of SteamVR's mailboxes; 0 when they left.
 int
-send(const Vr &vrs, const char *to, const char *json)
+send(const Vr &vrs, const char *to, std::initializer_list<const char *> messages)
 {
 	vr::EVRInitError err = vr::VRInitError_None;
 	auto *mailbox = static_cast<Mailbox *>(vrs.get_interface("IVRMailbox_002", &err));
@@ -57,7 +58,10 @@ send(const Vr &vrs, const char *to, const char *json)
 	if (opened != 0) {
 		fprintf(stderr, "pico4-steamvr-switch: mailbox not opened: %u\n", opened);
 	}
-	const uint32_t sent = mailbox->send(handle, to, json);
+	uint32_t sent = 0;
+	for (const char *json : messages) {
+		sent |= mailbox->send(handle, to, json);
+	}
 	if (handle != 0) {
 		mailbox->close(handle);
 	}
@@ -68,17 +72,28 @@ int
 room_view(const Vr &vrs, bool on)
 {
 	const int r = send(vrs, "vrcompositor_systemlayer",
-	                   on ? "{\"type\":\"set_camera_roomview_enabled\",\"enabled\":true}"
-	                      : "{\"type\":\"set_camera_roomview_enabled\",\"enabled\":false}");
+	                   {on ? "{\"type\":\"set_camera_roomview_enabled\",\"enabled\":true}"
+	                       : "{\"type\":\"set_camera_roomview_enabled\",\"enabled\":false}"});
 	printf("pico4-steamvr-switch: room view %s%s\n", on ? "on" : "off", r == 0 ? "" : " (not sent)");
 	return r;
 }
 
+/*
+ * SteamVR 2.17 takes show_dashboard_requested and hide_dashboard_requested. 2.19 dropped them for a
+ * CSteamVR_DashboardRequest in base64: field 1 the reason ("pico4_setup"), field 3
+ * dashboard_visibility_action (2 shows, 3 hides). Each version ignores the other's message.
+ */
 int
-close_dashboard(const Vr &vrs)
+dashboard_visible(const Vr &vrs, bool on)
 {
-	const int r = send(vrs, "vrwebui_dashboard", "{\"type\":\"hide_dashboard_requested\",\"reason\":\"pico4_setup\"}");
-	printf("pico4-steamvr-switch: dashboard closed%s\n", r == 0 ? "" : " (not sent)");
+	const int r =
+	    on ? send(vrs, "vrwebui_dashboard",
+	              {"{\"type\":\"show_dashboard_requested\",\"reason\":\"pico4_setup\"}",
+	               "{\"type\":\"show_or_hide_dashboard_or_frame\",\"request_base64\":\"CgtwaWNvNF9zZXR1cBgC\"}"})
+	       : send(vrs, "vrwebui_dashboard",
+	              {"{\"type\":\"hide_dashboard_requested\",\"reason\":\"pico4_setup\"}",
+	               "{\"type\":\"show_or_hide_dashboard_or_frame\",\"request_base64\":\"CgtwaWNvNF9zZXR1cBgD\"}"});
+	printf("pico4-steamvr-switch: dashboard %s%s\n", on ? "opened" : "closed", r == 0 ? "" : " (not sent)");
 	return r;
 }
 
@@ -90,7 +105,7 @@ close_dashboard(const Vr &vrs)
 int
 start_keyboard(const Vr &vrs)
 {
-	const int r = send(vrs, "keyboard_vrwebui/main", "{\"type\":\"dummy\"}");
+	const int r = send(vrs, "keyboard_vrwebui/main", {"{\"type\":\"dummy\"}"});
 	printf("pico4-steamvr-switch: keyboard started%s\n", r == 0 ? "" : " (not sent)");
 	return r;
 }
@@ -118,11 +133,11 @@ main(int argc, char **argv)
 	const bool on = argc == 3 && strcmp(argv[2], "on") == 0;
 	const bool off = argc == 3 && strcmp(argv[2], "off") == 0;
 	const bool roomview = strcmp(what, "roomview") == 0 && (on || off);
-	const bool dashboard = strcmp(what, "dashboard") == 0 && off;
+	const bool dashboard = strcmp(what, "dashboard") == 0 && (on || off);
 	const bool keyboard = strcmp(what, "keyboard") == 0 && on;
 	const bool expect = strcmp(what, "expect-steam") == 0 && (on || off);
 	if (!roomview && !dashboard && !keyboard && !expect) {
-		fprintf(stderr, "usage: pico4-steamvr-switch roomview|expect-steam on|off, dashboard off, keyboard on\n");
+		fprintf(stderr, "usage: pico4-steamvr-switch roomview|dashboard|expect-steam on|off, keyboard on\n");
 		return 2;
 	}
 	Vr vrs;
@@ -131,7 +146,7 @@ main(int argc, char **argv)
 		return 1;
 	}
 	const int r = roomview    ? room_view(vrs, on)
-	              : dashboard ? close_dashboard(vrs)
+	              : dashboard ? dashboard_visible(vrs, on)
 	              : keyboard  ? start_keyboard(vrs)
 	                          : expect_steam(vrs, on);
 	fflush(stdout);

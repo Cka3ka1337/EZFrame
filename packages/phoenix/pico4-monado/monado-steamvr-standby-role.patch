@@ -1,0 +1,67 @@
+--- a/src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp
++++ b/src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp
+@@ -1254,6 +1254,40 @@
+ 
+ 	bool m_poseUpdating = true;
+ 	std::thread *m_poseUpdateThread = NULL;
++	bool m_role_quiet = false;
++	std::chrono::steady_clock::time_point m_role_loud_at{};
++
++public:
++	bool m_standby = false; //!< SteamVR's standby of this controller, from its events.
++
++	/*!
++	 * SteamVR 2.19 reports a change of hands with each of its frames (122 a second), though none changes, while
++	 * one controller is in its standby without a valid pose (the cameras did not see it since it was started) and
++	 * the other is not in standby: for minutes after each start with the controllers put away. Each report wakes
++	 * every program that listens; in a stream that was 8 % of the headset's work. A controller in standby has no
++	 * hand anyway, so from a second on it does not ask for one until it is back.
++	 */
++	void
++	QuietRole()
++	{
++		if (m_unObjectId == vr::k_unTrackedDeviceIndexInvalid) {
++			return;
++		}
++		const auto now = std::chrono::steady_clock::now();
++		if (!m_standby) {
++			m_role_loud_at = now;
++		}
++		const bool quiet = m_standby && now - m_role_loud_at > std::chrono::seconds(1);
++		if (quiet == m_role_quiet) {
++			return;
++		}
++		m_role_quiet = quiet;
++		vr::VRProperties()->SetInt32Property(m_ulPropertyContainer, vr::Prop_ControllerRoleHint_Int32,
++		                                     quiet                     ? vr::TrackedControllerRole_OptOut
++		                                     : m_hand == XRT_HAND_LEFT ? vr::TrackedControllerRole_LeftHand
++		                                                               : vr::TrackedControllerRole_RightHand);
++		ovrd_log("Controller %d %s\n", (int)m_unObjectId, quiet ? "in standby: asks for no hand" : "asks for its hand again");
++	}
+ };
+ 
+ /*
+@@ -3086,9 +3120,11 @@
+ 	scanout_follow();
+ 	if (m_left) {
+ 		m_left->RunFrame();
++		m_left->QuietRole();
+ 	}
+ 	if (m_right) {
+ 		m_right->RunFrame();
++		m_right->QuietRole();
+ 	}
+ 
+ 	// https://github.com/ValveSoftware/openvr/issues/719#issuecomment-358038640
+@@ -3116,6 +3152,11 @@
+ 			if (pico4_hmd_standby != NULL && m_xhmd != NULL && event.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd) {
+ 				pico4_hmd_standby(m_xhmd, event.eventType == vr::VREvent_EnterStandbyMode);
+ 			}
++			for (CDeviceDriver_Monado_Controller *c : {m_left, m_right}) {
++				if (c != NULL && c->m_unObjectId == event.trackedDeviceIndex) {
++					c->m_standby = event.eventType == vr::VREvent_EnterStandbyMode;
++				}
++			}
+ 			break;
+ 		// This event currently spams the console, so is currently commented out. see
+ 		// https://github.com/ValveSoftware/SteamVR-for-Linux/issues/307

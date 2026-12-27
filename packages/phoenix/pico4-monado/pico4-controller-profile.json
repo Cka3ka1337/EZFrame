@@ -30,6 +30,7 @@
   },
   "default_bindings": [
     {"app_key": "openvr.component.vrcompositor", "binding_url": "pico4_vrcompositor_bindings.json"},
-    {"app_key": "vrlink.client", "binding_url": "pico4_vrlink_bindings.json"}
+    {"app_key": "vrlink.client", "binding_url": "pico4_vrlink_bindings.json"},
+    {"app_key": "steam.client", "binding_url": "pico4_steam_bindings.json"}
   ]
 }

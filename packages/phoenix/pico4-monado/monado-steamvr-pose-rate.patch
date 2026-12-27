@@ -1,0 +1,50 @@
+--- a/src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp
++++ b/src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp
+@@ -858,13 +858,27 @@
+ 		ovrd_log("Starting controller pose update thread for %s\n", m_xdev->str);
+ 
+ 		std::chrono::steady_clock::time_point battery_at{};
++		// A controller asleep keeps its last pose to the bit (one awake never does, its gyro is not that quiet),
++		// or has none that is valid if the cameras never saw it: after a tenth of a second of either, ten times
++		// fewer updates until that ends.
++		vr::DriverPose_t last = {};
++		int same = 0;
+ 		while (m_poseUpdating) {
+ 			//! @todo figure out the best pose update rate
+-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++			std::this_thread::sleep_for(std::chrono::milliseconds(same > 100 ? 10 : 1));
+ 
+ 			if (m_unObjectId != vr::k_unTrackedDeviceIndexInvalid) {
+-				vr::VRServerDriverHost()->TrackedDevicePoseUpdated(m_unObjectId, GetPose(),
+-				                                                   sizeof(vr::DriverPose_t));
++				const vr::DriverPose_t pose = GetPose();
++				vr::VRServerDriverHost()->TrackedDevicePoseUpdated(m_unObjectId, pose, sizeof(vr::DriverPose_t));
++				const bool unchanged = !pose.deviceIsConnected || !pose.poseIsValid ||
++				                       (last.poseIsValid && pose.result == last.result &&
++				                       memcmp(&pose.qRotation, &last.qRotation, sizeof(pose.qRotation)) == 0 &&
++				                       memcmp(pose.vecPosition, last.vecPosition, sizeof(pose.vecPosition)) == 0 &&
++				                       memcmp(pose.vecVelocity, last.vecVelocity, sizeof(pose.vecVelocity)) == 0 &&
++				                       memcmp(pose.vecAngularVelocity, last.vecAngularVelocity,
++				                              sizeof(pose.vecAngularVelocity)) == 0);
++				same = unchanged ? same + (same <= 100) : 0;
++				last = pose;
+ 				update_battery(m_xdev, m_ulPropertyContainer, &battery_at);
+ 			}
+ 		}
+@@ -1964,12 +1978,15 @@
+ 		std::vector<uint32_t> indices(PICO4_DEPTH_MESH_INDICES), layout;
+ 		struct pico4_depth_mesh_info info = {}, next;
+ 		uint64_t layout_id = 0, published = 0;
++		int none = 0; // a second without a mesh: nobody shows the cameras, so ask ten times less often
+ 		while (m_meshing) {
+ 			// A failed copy may leave a partial mesh in its buffers; the next mesh replaces it.
+ 			if (!pico4_hmd_depth_mesh(m_xdev, info.id, vertices.data(), indices.data(), &next)) {
+-				std::this_thread::sleep_for(std::chrono::milliseconds(2));
++				std::this_thread::sleep_for(std::chrono::milliseconds(none > 500 ? 20 : 2));
++				none += none <= 500;
+ 				continue;
+ 			}
++			none = 0;
+ 			info = next;
+ 			if (layout_id == 0 || layout.size() != info.index_count ||
+ 			    memcmp(layout.data(), indices.data(), layout.size() * sizeof(uint32_t)) != 0) {

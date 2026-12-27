@@ -89,7 +89,7 @@
  		case vr::VREvent_IpdChanged: ovrd_log("ipd changed to %fm\n", event.data.ipd.ipdMeters); break;
 +		case vr::VREvent_EnterStandbyMode:
 +		case vr::VREvent_LeaveStandbyMode:
-+			if (pico4_hmd_standby != NULL && m_xhmd != NULL) {
++			if (pico4_hmd_standby != NULL && m_xhmd != NULL && event.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd) {
 +				pico4_hmd_standby(m_xhmd, event.eventType == vr::VREvent_EnterStandbyMode);
 +			}
 +			break;

@@ -28,6 +28,7 @@
 #include "pico4_cam.h"
 #include "pico4_controller.h"
 #include "pico4_ctrack.h"
+#include "pico4_eager.h"
 #include "pico4_fusion.h"
 #include "pico4_interface.h"
 #include "pico4_ipd.h"
@@ -102,6 +103,34 @@ DEBUG_GET_ONCE_NUM_OPTION(pico4_fusion_smoothing_ms, "PICO4_FUSION_SMOOTHING_MS"
  * the rest showed as lag on head turns and as the world swimming with small head motion.
  */
 DEBUG_GET_ONCE_NUM_OPTION(pico4_predict_ms, "PICO4_PREDICT_MS", 12)
+
+/*!
+ * How far ahead the head pose is handed out, in ms: $HOME/.config/pico4-predict when it holds 0 to 30, else
+ * PICO4_PREDICT_MS. Looked at once a second, so that the wearer can tune it while looking.
+ */
+static int64_t
+predict_ms(void)
+{
+	static int64_t value = -1, next_ns = 0;
+	const int64_t now = os_monotonic_get_ns();
+	if (now >= __atomic_load_n(&next_ns, __ATOMIC_ACQUIRE)) {
+		__atomic_store_n(&next_ns, now + U_TIME_1S_IN_NS, __ATOMIC_RELEASE);
+		int64_t ms = debug_get_num_option_pico4_predict_ms();
+		const char *home = getenv("HOME");
+		char path[512];
+		snprintf(path, sizeof(path), "%s/.config/pico4-predict", home != NULL ? home : "/home/steamos");
+		FILE *f = fopen(path, "re");
+		if (f != NULL) {
+			int v;
+			if (fscanf(f, "%d", &v) == 1 && v >= 0 && v <= 30) {
+				ms = v;
+			}
+			fclose(f);
+		}
+		__atomic_store_n(&value, ms, __ATOMIC_RELEASE);
+	}
+	return __atomic_load_n(&value, __ATOMIC_ACQUIRE);
+}
 /*!
  * Latency probe, with the fusion: periods of this many milliseconds cycle
  * through four phases. In phase 1 the head pose handed out is turned by 5 degrees about
@@ -197,6 +226,13 @@ struct pico4_hmd
 	bool controller_connected[2], controller_paired[2];
 	uint32_t unit_connects[2];
 	/*!
+	 * Each hand's calibration record as last read, and whose it is. The station stops pulsing the cameras'
+	 * frame sync for the 0.3 s it takes to hand one out, so the head loses up to 11 frame sets: read once per
+	 * controller, not each time it wakes, and kept on disk across sessions (unit_file). The record never changes.
+	 */
+	uint8_t unit_chunks[2][PICO4_STATION_CALIBRATION_CHUNKS][PICO4_STATION_CALIBRATION_CHUNK];
+	char unit_serial[2][sizeof(((struct pico4_station_controller *)0)->serial)];
+	/*!
 	 * Headset control (handle_connections): on while no controller is connected, as on PICO OS. The
 	 * station thread switches it; the keys thread grabs the volume keys while it is on, and keeps
 	 * per key (0 Volume Up, 1 Volume Down) whether it is held, and pressed but not reported yet, so
@@ -252,6 +288,7 @@ struct pico4_hmd
 
 	//! Lens model per eye from the factory data, if found.
 	struct pico4_lens lens[2];
+	double view_tan[2][4]; //!< Each view's left, right, up and down as tangents (distortion.fov).
 	struct pico4_lens_ca ca;
 	bool has_lens;
 	//! The circle PICO OS's stencil mesh leaves of an eye's picture, as a tan-angle; 0 without one.
@@ -716,6 +753,7 @@ imu_thread(void *ptr)
 	int64_t slept_ns = pico4_slept_ns();
 
 	os_thread_helper_name(&h->oth, "PICO 4 IMU");
+	pico4_thread_eager();
 	os_thread_helper_lock(&h->oth);
 	while (os_thread_helper_is_running_locked(&h->oth)) {
 		os_thread_helper_unlock(&h->oth);
@@ -775,6 +813,66 @@ imu_thread(void *ptr)
 	return NULL;
 }
 
+#define UNIT_FILE_MAGIC "PICO4 controller calibration 1\n"
+
+/*!
+ * A controller's calibration record on disk, ~/.local/share/pico4/controller-SERIAL.calibration: the magic, the
+ * chunks, and a CRC-8 of each. True when it was read, or written, as a whole.
+ */
+static bool
+unit_file(const char *serial, uint8_t chunks[PICO4_STATION_CALIBRATION_CHUNKS][PICO4_STATION_CALIBRATION_CHUNK],
+          bool write_it)
+{
+	enum
+	{
+		MAGIC = sizeof(UNIT_FILE_MAGIC) - 1,
+		DATA = PICO4_STATION_CALIBRATION_CHUNKS * PICO4_STATION_CALIBRATION_CHUNK,
+		SIZE = MAGIC + DATA + PICO4_STATION_CALIBRATION_CHUNKS,
+	};
+	const char *home = getenv("HOME");
+	char path[PATH_MAX], fresh[PATH_MAX + 4];
+	uint8_t b[SIZE + 1];
+	if (home == NULL || home[0] != '/' || serial[0] == '\0' ||
+	    serial[strspn(serial, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")] != '\0' ||
+	    snprintf(path, sizeof(path), "%s/.local/share/pico4/controller-%s.calibration", home, serial) >=
+	        (int)sizeof(path)) {
+		return false;
+	}
+	if (!write_it) {
+		FILE *f = fopen(path, "rbe");
+		if (f == NULL) {
+			return false;
+		}
+		bool ok = fread(b, 1, sizeof(b), f) == SIZE && memcmp(b, UNIT_FILE_MAGIC, MAGIC) == 0;
+		fclose(f);
+		for (int i = 0; ok && i < PICO4_STATION_CALIBRATION_CHUNKS; i++) {
+			ok = pico4_station_crc8(b + MAGIC + i * PICO4_STATION_CALIBRATION_CHUNK,
+			                        PICO4_STATION_CALIBRATION_CHUNK) == b[MAGIC + DATA + i];
+		}
+		if (ok) {
+			memcpy(chunks, b + MAGIC, DATA);
+		}
+		return ok;
+	}
+	memcpy(b, UNIT_FILE_MAGIC, MAGIC);
+	memcpy(b + MAGIC, chunks, DATA);
+	for (int i = 0; i < PICO4_STATION_CALIBRATION_CHUNKS; i++) {
+		b[MAGIC + DATA + i] = pico4_station_crc8(chunks[i], PICO4_STATION_CALIBRATION_CHUNK);
+	}
+	snprintf(fresh, sizeof(fresh), "%s.new", path);
+	FILE *f = fopen(fresh, "wbe");
+	if (f == NULL) {
+		return false;
+	}
+	bool ok = fwrite(b, 1, SIZE, f) == SIZE;
+	ok = fclose(f) == 0 && ok;
+	if (!ok || rename(fresh, path) != 0) {
+		unlink(fresh);
+		return false;
+	}
+	return true;
+}
+
 /*!
  * Controller connections, as PICO OS's station service handles them: on each connect, the
  * controller's calibration record from the station and its serial go to the tracker.
@@ -812,8 +910,22 @@ handle_connections(struct pico4_hmd *h)
 			continue;
 		}
 		h->unit_connects[i] = c.connects;
-		uint8_t chunks[PICO4_STATION_CALIBRATION_CHUNKS][PICO4_STATION_CALIBRATION_CHUNK];
-		int r = pico4_station_get_calibration(h->station, hand, chunks);
+		uint8_t(*chunks)[PICO4_STATION_CALIBRATION_CHUNK] = h->unit_chunks[i];
+		int r = 0;
+		if (c.serial[0] != '\0' && strcmp(c.serial, h->unit_serial[i]) == 0) {
+			P4_INFO(h, "Controller %s: calibration record kept from its first connect", name);
+		} else if (unit_file(c.serial, chunks, false)) {
+			P4_INFO(h, "Controller %s: calibration record kept from an earlier session", name);
+			snprintf(h->unit_serial[i], sizeof(h->unit_serial[i]), "%s", c.serial);
+		} else {
+			h->unit_serial[i][0] = '\0';
+			r = pico4_station_get_calibration(h->station, hand, chunks);
+			if (r == 0) {
+				snprintf(h->unit_serial[i], sizeof(h->unit_serial[i]), "%s", c.serial);
+				P4_INFO(h, "Controller %s: calibration record read from the station, %s", name,
+				        unit_file(c.serial, chunks, true) ? "kept for later sessions" : "not kept");
+			}
+		}
 		if (r < 0) {
 			P4_WARN(h, "Controller %s: calibration record unavailable (%s)", name, strerror(-r));
 		}
@@ -1039,7 +1151,11 @@ update_brightness(struct pico4_hmd *h, int *applied, bool verify)
 
 /*!
  * The lens separation while the session runs: pico4-lens moves the lenses. A move ends within
- * 0.05 mm of its target and readings jitter by 0.02 mm, so only a real move counts.
+ * 0.05 mm of its target. The wearer's nose knocks the lenses too, by a quarter of a millimetre several times
+ * an hour, by more now and then, and SteamVR shows its lens panel over the game for every change it hears of.
+ * So a difference counts at once, from 0.05 mm, only after a move that Overpressure Settings announces (it
+ * touches pico4-lens.moved in the runtime directory). Lenses found 0.4 mm away otherwise are reported there
+ * (pico4-lens.knocked) for the settings to bring back; SteamVR hears of it when they stay away for half a minute.
  */
 static void *
 ipd_thread(void *ptr)
@@ -1047,7 +1163,14 @@ ipd_thread(void *ptr)
 	struct pico4_hmd *h = (struct pico4_hmd *)ptr;
 
 	int applied = -1;
-	uint64_t next_poll = 0;
+	uint64_t next_poll = 0, exact_until = 0;
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	char moved[PATH_MAX], knocked[PATH_MAX];
+	snprintf(moved, sizeof(moved), "%s/pico4-lens.moved", runtime != NULL ? runtime : "/run/user/1000");
+	snprintf(knocked, sizeof(knocked), "%s/pico4-lens.knocked", runtime != NULL ? runtime : "/run/user/1000");
+	int away = 0; // polls in a row, a second each, that found the lenses away from where they belong
+	struct stat st;
+	int64_t moved_at = stat(moved, &st) == 0 ? os_timespec_to_ns(&st.st_mtim) : 0;
 	os_thread_helper_name(&h->ipd_oth, "PICO 4 lenses");
 	os_thread_helper_lock(&h->ipd_oth);
 	while (os_thread_helper_is_running_locked(&h->ipd_oth)) {
@@ -1058,11 +1181,28 @@ ipd_thread(void *ptr)
 		update_brightness(h, &applied, poll);
 		if (poll) {
 			next_poll = ns + U_TIME_1S_IN_NS;
+			if (stat(moved, &st) == 0 && os_timespec_to_ns(&st.st_mtim) != moved_at) {
+				moved_at = os_timespec_to_ns(&st.st_mtim);
+				exact_until = ns + 5 * U_TIME_1S_IN_NS;
+			}
 			double now, known;
 			__atomic_load(&h->ipd_m, &known, __ATOMIC_RELAXED);
-			if (pico4_ipd_read(PICO4_IPD_DEVICE, &now) == 0 && fabs(now - known) > 0.0002) {
-				__atomic_store(&h->ipd_m, &now, __ATOMIC_RELAXED);
-				P4_INFO(h, "IPD %.2f mm", now * 1000);
+			if (pico4_ipd_read(PICO4_IPD_DEVICE, &now) == 0) {
+				const bool exact = ns < exact_until;
+				away = !exact && fabs(now - known) > 0.0004 ? away + 1 : 0;
+				if (away >= 3 && away % 5 == 3) {
+					FILE *f = fopen(knocked, "we");
+					if (f != NULL) {
+						fprintf(f, "%.2f\n", now * 1000);
+						fclose(f);
+					}
+					P4_INFO(h, "The lenses were knocked to %.2f mm from %.2f", now * 1000, known * 1000);
+				}
+				if ((exact && fabs(now - known) > 0.00005) || away >= 30) {
+					__atomic_store(&h->ipd_m, &now, __ATOMIC_RELAXED);
+					P4_INFO(h, "IPD %.2f mm", now * 1000);
+					away = 0;
+				}
 			}
 		}
 		os_thread_helper_lock(&h->ipd_oth);
@@ -1528,7 +1668,7 @@ get_head_pose(struct xrt_device *xdev,
 
 	if (h->use_track) {
 		// Interpolated between IMU steps, or predicted from the newest one.
-		int64_t ahead = debug_get_num_option_pico4_predict_ms() * U_TIME_1MS_IN_NS + display_lead_ns(h);
+		int64_t ahead = predict_ms() * U_TIME_1MS_IN_NS + display_lead_ns(h);
 		m_relation_history_get(h->relation_hist, at_timestamp_ns + ahead, out_relation);
 		latency_probe(h, at_timestamp_ns, out_relation);
 		log_pose(h, at_timestamp_ns, out_relation);
@@ -1545,7 +1685,7 @@ get_head_pose(struct xrt_device *xdev,
 
 	// PICO OS's tracker predicts like the fusion's track: with the display lead for applications.
 	int64_t lead = pico4_slam_fuses_imu(h->slam)
-	                   ? debug_get_num_option_pico4_predict_ms() * U_TIME_1MS_IN_NS + display_lead_ns(h)
+	                   ? predict_ms() * U_TIME_1MS_IN_NS + display_lead_ns(h)
 	                   : 0;
 	if (h->slam != NULL && pico4_slam_get_head_pose(h->slam, at_timestamp_ns + lead, &rel)) {
 		h->slam_position = rel.pose.position;
@@ -1654,9 +1794,9 @@ pico4_hmd_compute_distortion(
     struct xrt_device *xdev, uint32_t view, float u, float v, struct xrt_uv_triplet *out_result)
 {
 	struct pico4_hmd *h = pico4_hmd(xdev);
-	const struct xrt_fov *fov = &xdev->hmd->distortion.fov[view];
-	double tan_left = tan(fov->angle_left), tan_right = tan(fov->angle_right);
-	double tan_up = tan(fov->angle_up), tan_down = tan(fov->angle_down);
+	// SteamVR asks for some hundred thousand points at a time (its lens meshes): the view's tangents are kept.
+	const double tan_left = h->view_tan[view][0], tan_right = h->view_tan[view][1];
+	const double tan_up = h->view_tan[view][2], tan_down = h->view_tan[view][3];
 	double tans[3][2];
 
 	pico4_lens_tan(&h->lens[view], &h->ca, (u - 0.5) * PICO4_LENS_EYE_M, (v - 0.5) * PICO4_LENS_EYE_M, tans);
@@ -1814,6 +1954,10 @@ setup_display(struct pico4_hmd *h)
 		} else if (!math_compute_fovs(1, 0.5, fov, 1, 0.5, fov, f)) {
 			return false;
 		}
+		h->view_tan[eye][0] = tan(f->angle_left);
+		h->view_tan[eye][1] = tan(f->angle_right);
+		h->view_tan[eye][2] = tan(f->angle_up);
+		h->view_tan[eye][3] = tan(f->angle_down);
 	}
 	if (h->has_lens) {
 		h->base.compute_distortion = pico4_hmd_compute_distortion;

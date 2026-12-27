@@ -87,6 +87,14 @@ pico4_passthrough_set_streaming(struct pico4_passthrough *p, bool on);
 bool
 pico4_passthrough_streaming(const struct pico4_passthrough *p);
 
+//! Somebody wants the RGB camera's frames: not while the room view shows night vision (pico4_night.h).
+bool
+pico4_passthrough_rgb_wanted(const struct pico4_passthrough *p);
+
+//! Where the export looks for pico-night's frames, PICO4_NIGHT_PATH unless told otherwise. Before pico4_passthrough_export.
+void
+pico4_passthrough_night_path(struct pico4_passthrough *p, const char *path);
+
 /*!
  * One scene set's raw images of the left and right camera (10-bit in 16, the sensor's rows as
  * read out, @p stride samples apart), its time and exposure, and the brightness gain for 8 bits.
@@ -118,8 +126,8 @@ typedef bool (*pico4_passthrough_pose_fn)(void *ctx, int64_t timestamp_ns, doubl
 
 /*!
  * SteamVR's room view (pico4_roomview.h): creates the shared memory at @p path and starts a thread
- * that streams the forward pair into it while pico4-roomview asks for frames. Once per @p p; true
- * if it runs.
+ * that streams the forward pair (or the RGB camera, or night vision) into it while pico4-roomview asks
+ * for frames. Once per @p p; true if it runs.
  */
 bool
 pico4_passthrough_export(struct pico4_passthrough *p, const char *path, pico4_passthrough_pose_fn pose, void *ctx);

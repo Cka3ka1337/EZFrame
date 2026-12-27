@@ -136,6 +136,13 @@ struct frame_metadata
 #define META_VALID 0xcc      // float u0, v0, u1, v1: the image's valid rectangle (normalized)
 #define META_SPLINE 0xe0     // u8, 1: distortion from the spline map instead of k1..k4
 
+/*
+ * SteamVR 2.17 takes 0xf8 bytes of metadata. 2.19 dropped the first eight, which nothing here filled: 0xf0 bytes
+ * that start with the time, everything after it eight bytes earlier. The interface's name stayed the same, so the
+ * size is read from SetFrameMetadata itself, which copies the block: mov x2, #0xf8 or #0xf0.
+ */
+#define META_DROPPED 8
+
 _Static_assert(sizeof(struct frames_desc) == 0x38, "frames_desc");
 _Static_assert(sizeof(struct dmabuf_attributes) == 0x68, "dmabuf_attributes");
 
@@ -151,6 +158,25 @@ typedef void (*set_paused_fn)(void *, bool);
 typedef void (*release_fn)(void *);
 
 #define CALL(obj, slot, type) ((type)((*(void ***)(obj))[slot]))
+
+//! How many bytes of struct frame_metadata this SteamVR leaves out at its start; -1 if its code is not known.
+static int
+metadata_offset(void *pt)
+{
+	const uint32_t *code = (*(const uint32_t ***)pt)[SLOT_SET_FRAME_METADATA];
+	for (int i = 0; i < 80; i++) {
+		if (code[i] == 0xd2801f02u) { // mov x2, #0xf8
+			return 0;
+		}
+		if (code[i] == 0xd2801e02u) { // mov x2, #0xf0
+			return META_DROPPED;
+		}
+		if (code[i] == 0xd65f03c0u) { // ret
+			break;
+		}
+	}
+	return -1;
+}
 
 struct image
 {
@@ -222,6 +248,22 @@ find_process(const char *name)
 	}
 	closedir(proc);
 	return found;
+}
+
+//! Whether @p pid still is @p name: one file, where find_process reads every process's.
+static bool
+is_process(pid_t pid, const char *name)
+{
+	char path[64], comm[64] = {0};
+	snprintf(path, sizeof(path), "/proc/%ld/comm", (long)pid);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return false;
+	}
+	ssize_t n = read(fd, comm, sizeof(comm) - 1);
+	close(fd);
+	comm[strcspn(comm, "\n")] = '\0';
+	return n > 0 && strcmp(comm, name) == 0;
 }
 
 //! The driver's shared memory, once vrserver's driver has created it.
@@ -768,6 +810,12 @@ main(int argc, char **argv)
 	}
 	// Fisheye coefficients; the distortion map SteamVR always allocates stays unused (metadata
 	// META_SPLINE 0) and small.
+	int dropped = metadata_offset(pt);
+	if (dropped < 0) {
+		fprintf(stderr, "pico4-roomview: unknown frame metadata in this SteamVR, taking 2.17's\n");
+		dropped = 0;
+	}
+	fprintf(stderr, "pico4-roomview: frame metadata of %d bytes\n", (int)sizeof(struct frame_metadata) - dropped);
 	struct frames_desc desc = {
 	    .frames = frames,
 	    .width = width,
@@ -791,11 +839,11 @@ main(int argc, char **argv)
 		if (monotonic_ns() >= check_at) {
 			check_at = monotonic_ns() + 1000000000ll;
 			raw_offset = raw_offset_ns();
-			if (server != 0 && find_process("vrserver") != server) {
+			if (server != 0 && !is_process(server, "vrserver")) {
 				fprintf(stderr, "pico4-roomview: vrserver is gone\n");
 				break;
 			}
-			pid_t now = find_process("vrcompositor");
+			pid_t now = compositor != 0 && is_process(compositor, "vrcompositor") ? compositor : find_process("vrcompositor");
 			if (now != compositor) {
 				if (compositor != 0) {
 					CALL(pt, SLOT_RELEASE, release_fn)(pt);
@@ -861,7 +909,8 @@ main(int argc, char **argv)
 			for (int c = 0; c < PICO4_ROOMVIEW_CAMS; c++) {
 				struct frame_metadata meta;
 				metadata(rv, &frame, 0, raw_offset, &meta);
-				CALL(pt, SLOT_SET_FRAME_METADATA, set_frame_metadata_fn)(pt, BLOCK, (uint32_t)c, idx, &meta);
+				CALL(pt, SLOT_SET_FRAME_METADATA, set_frame_metadata_fn)
+				(pt, BLOCK, (uint32_t)c, idx, (const struct frame_metadata *)(meta.bytes + dropped));
 			}
 			for (int c = 0; c < PICO4_ROOMVIEW_CAMS; c++) {
 				if (CALL(pt, SLOT_PUBLISH_FRAME, publish_frame_fn)(pt, BLOCK, (uint32_t)c, idx) == 0) {
@@ -897,7 +946,8 @@ main(int argc, char **argv)
 			}
 			struct frame_metadata meta;
 			metadata(rv, &frame, c, raw_offset, &meta);
-			CALL(pt, SLOT_SET_FRAME_METADATA, set_frame_metadata_fn)(pt, BLOCK, (uint32_t)c, idx, &meta);
+			CALL(pt, SLOT_SET_FRAME_METADATA, set_frame_metadata_fn)
+				(pt, BLOCK, (uint32_t)c, idx, (const struct frame_metadata *)(meta.bytes + dropped));
 			if (CALL(pt, SLOT_PUBLISH_FRAME, publish_frame_fn)(pt, BLOCK, (uint32_t)c, idx) == 0) {
 				published++;
 			}

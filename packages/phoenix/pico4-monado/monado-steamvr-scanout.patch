@@ -1,0 +1,386 @@
+--- a/src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp
++++ b/src/xrt/state_trackers/steamvr_drv/ovrd_driver.cpp
+@@ -11,6 +11,12 @@
+  * @ingroup st_ovrd
+  */
+ 
++#include <fcntl.h>
++#include <algorithm>
++#include <cmath>
++#include <dirent.h>
++#include <chrono>
++#include <string>
+ #include <cstring>
+ #include <cassert>
+ #include <array>
+@@ -438,6 +444,15 @@
+                vr::PropertyContainerHandle_t props,
+                std::chrono::steady_clock::time_point *next);
+ 
++static float
++scanout_scale();
++
++static int
++scanout_eye_px(int full);
++
++static void
++scanout_follow();
++
+ class CDeviceDriver_Monado_Controller : public vr::ITrackedDeviceServerDriver
+ {
+ public:
+@@ -1320,6 +1335,10 @@
+ 
+ 	//! SteamVR's user presence from the headset's wear sensor; -1 until it has reported.
+ 	vr::VRInputComponentHandle_t m_proximity = vr::k_ulInvalidInputComponentHandle;
++	vr::VRInputComponentHandle_t m_gaze = vr::k_ulInvalidInputComponentHandle;
++	std::chrono::steady_clock::time_point m_gaze_at{};
++	void CreateGaze();
++	void UpdateGaze();
+ 	int m_worn = -1;
+ 
+ 	//! The headset's volume keys as its inputs, as the Frame's, and headset control being on.
+@@ -2089,6 +2108,7 @@
+ 		                                                   sizeof(vr::DriverPose_t));
+ 		update_battery(m_xdev, m_ulPropertyContainer, &battery_at);
+ 		UpdateIpd(&ipd_at);
++		UpdateGaze();
+ 		bool worn = false;
+ 		if (m_proximity != vr::k_ulInvalidInputComponentHandle && pico4_hmd_get_presence(m_xdev, &worn) &&
+ 		    (int)worn != m_worn) {
+@@ -2264,6 +2284,7 @@
+ 		vr::VRProperties()->SetBoolProperty(m_ulPropertyContainer, vr::Prop_ContainsProximitySensor_Bool, true);
+ 		vr::VRDriverInput()->CreateBooleanComponent(m_ulPropertyContainer, "/proximity", &m_proximity);
+ 	}
++	CreateGaze();
+ 
+ 	// Headset control (docs/controllers.md#headset-control), as the Frame's headset: its volume keys
+ 	// are its inputs, and its input profile binds the dashboard's laser mouse to the head, so
+@@ -2373,6 +2394,9 @@
+ 	};
+ }
+ 
++//! The head's orientation as last handed over, for scanout_head_rests (single floats: a mixed reading only delays it).
++static std::atomic<float> scanout_head[4];
++
+ vr::DriverPose_t
+ CDeviceDriver_Monado::GetPose()
+ {
+@@ -2414,6 +2438,10 @@
+ 	    .deviceIsConnected = true,
+ 	};
+ 	apply_pose(&rel, &t);
++	scanout_head[0] = (float)t.qRotation.w;
++	scanout_head[1] = (float)t.qRotation.x;
++	scanout_head[2] = (float)t.qRotation.y;
++	scanout_head[3] = (float)t.qRotation.z;
+ 
+ #ifdef DUMP_POSE
+ 	ovrd_log("get hmd pose %f %f %f %f, %f %f %f\n", t.qRotation.x, t.qRotation.y, t.qRotation.z, t.qRotation.w,
+@@ -2432,6 +2460,265 @@
+ 	return t;
+ }
+ 
++/*!
++ * Scanout scaling: the compositor draws each eye at a fraction of the panel and the display controller
++ * enlarges it. The frame and the eyes' areas in it keep the panel's size, which the compositor reads once;
++ * the lens meshes, which it computes again on an event, draw into the part of each area next to the frame's
++ * middle, at its top, so that both parts together are one rectangle. The side of an eye in pixels, 0 when off. $HOME/.config/pico4-scanout holds the percentage for
++ * every start; pico4-scanout-once for the next start only (it is removed before use, so that a mode the panel
++ * does not take ends with the next start).
++ */
++static std::atomic<int> scanout_px{-1}, scanout_full{0}, scanout_want{-1};
++
++//! The percentage a settings file holds, -1 without one.
++static int
++scanout_percent(const std::string &path)
++{
++	int percent = -1;
++	if (FILE *f = fopen(path.c_str(), "re")) {
++		if (fscanf(f, "%d", &percent) != 1) {
++			percent = -1;
++		}
++		fclose(f);
++	}
++	return percent;
++}
++
++static std::string
++scanout_config()
++{
++	const char *home = getenv("HOME");
++	return std::string(home != NULL ? home : "/home/steamos") + "/.config/pico4-scanout";
++}
++
++static int
++scanout_side(int percent, int full)
++{
++	return percent >= 50 && percent < 100 ? full * percent / 100 / 32 * 32 : full;
++}
++
++//! Tell libdrm in the compositor (pico4-scanout.patch), which looks at every frame, the part of the frame to show.
++static bool
++scanout_publish(int px, int full)
++{
++	const char *run = getenv("XDG_RUNTIME_DIR");
++	std::string active = std::string(run != NULL ? run : "/run/user/1000") + "/pico4-scanout-active", next = active + ".new";
++	FILE *f = fopen(next.c_str(), "we");
++	bool written = f != NULL && fprintf(f, "%d %d %d\n", px, full, full - px) > 0;
++	return f != NULL && fclose(f) == 0 && written && rename(next.c_str(), active.c_str()) == 0;
++}
++
++/*!
++ * What the headset shows: Steam Link's client ("vrlink"; the PC draws the game), a game of its own (Steam's
++ * "reaper" holds every one it starts), or neither, SteamVR's menu alone. By the processes' names, once a second.
++ */
++enum class scanout_use { menu, game, stream };
++static scanout_use
++scanout_now()
++{
++	scanout_use use = scanout_use::menu;
++	DIR *d = opendir("/proc");
++	if (d == NULL) {
++		return scanout_use::game;
++	}
++	while (struct dirent *e = readdir(d)) {
++		if (e->d_name[0] < '1' || e->d_name[0] > '9') {
++			continue;
++		}
++		char name[32] = "";
++		if (FILE *f = fopen((std::string("/proc/") + e->d_name + "/comm").c_str(), "re")) {
++			if (fgets(name, sizeof(name), f) == NULL) {
++				name[0] = 0;
++			}
++			fclose(f);
++		}
++		if (strncmp(name, "vrlink", 6) == 0) {
++			use = scanout_use::stream;
++			break;
++		}
++		if (strcmp(name, "reaper\n") == 0) {
++			use = scanout_use::game;
++		}
++	}
++	closedir(d);
++	return use;
++}
++
++/*!
++ * Whether SteamVR asks for the cameras' room view (pico4_roomview.h: requested). Over a stream its compositor then
++ * draws both at the panel's size, 12.4 ms of GPU a frame, more than a refresh at 90 Hz; at 70 % it takes 8.2.
++ */
++static bool
++scanout_room_view()
++{
++	uint64_t magic = 0;
++	uint32_t requested = 0;
++	const int fd = open("/dev/shm/pico4-roomview", O_RDONLY | O_CLOEXEC); // PICO4_ROOMVIEW_PATH
++	const bool known = fd >= 0 && pread(fd, &magic, sizeof(magic), 0) == (ssize_t)sizeof(magic) &&
++	                   magic == 0x32575652344f4350ull && // PICO4_ROOMVIEW_MAGIC
++	                   pread(fd, &requested, sizeof(requested), 352) == (ssize_t)sizeof(requested);
++	if (fd >= 0) {
++		close(fd);
++	}
++	return known && requested != 0;
++}
++
++//! Whether the head has turned less than half a degree since the last call.
++static bool
++scanout_head_rests()
++{
++	static float last[4] = {};
++	float dot = 0;
++	for (int i = 0; i < 4; i++) {
++		const float now = scanout_head[i];
++		dot += now * last[i];
++		last[i] = now;
++	}
++	return std::fabs(dot) > 0.9999905f; // the cosine of half that angle
++}
++
++/*!
++ * An eye's side now. pico4-scanout is the percentage in the headset's own games, pico4-scanout-stream the one
++ * while Steam Link's client runs, pico4-scanout-menu the one with neither (without these files pico4-scanout's);
++ * pico4-scanout-once holds for one start, whatever runs. While the room view shows over a stream the side is at most
++ * pico4-scanout-camera's (70 without the file). SteamVR's compositor stops for 0.3 to 0.45 s while it builds its lens
++ * meshes for a new size: the stream's own comes back only once the room view has been closed for 25 s and the head
++ * rests, where the stop hardly shows, or after five minutes.
++ */
++static int
++scanout_eye_px(int full)
++{
++	static std::mutex once;
++	std::lock_guard<std::mutex> lock(once);
++	if (scanout_px < 0) {
++		const std::string base = scanout_config();
++		int percent = scanout_percent(base + "-once");
++		const bool fixed = percent >= 0 && unlink((base + "-once").c_str()) == 0; // otherwise it would come back at every start
++		if (!fixed) {
++			percent = scanout_percent(base);
++		}
++		int px = scanout_side(percent, full);
++		if (!scanout_publish(px, full)) {
++			px = full;
++		}
++		scanout_full = full;
++		scanout_px = px;
++		ovrd_log("Scanout scaling: %d%%, eye %d of %d%s\n", percent, px, full, fixed ? ", this start only" : "");
++		if (!fixed) {
++			std::thread([base, full] {
++				scanout_use use = scanout_use::game;
++				int closed = -1; // ticks since the room view closed while its size stays, -1: the stream's own size
++				int rests = 0;   // ticks the head has rested
++				for (unsigned tick = 0;; tick++) {
++					std::this_thread::sleep_for(std::chrono::milliseconds(200));
++					if (tick % 5 == 0) {
++						use = scanout_now();
++					}
++					int percent = use == scanout_use::game ? -1 : scanout_percent(base + (use == scanout_use::stream ? "-stream" : "-menu"));
++					percent = percent >= 0 ? percent : scanout_percent(base);
++					rests = scanout_head_rests() ? rests + 1 : 0;
++					if (use != scanout_use::stream) {
++						closed = -1;
++					} else if (scanout_room_view()) {
++						closed = 0;
++					} else if (closed >= 0 && ++closed >= 125 && (rests >= 4 || closed >= 1500)) {
++						closed = -1;
++					}
++					if (closed >= 0) {
++						const int camera = scanout_percent(base + "-camera");
++						percent = std::min(percent >= 0 ? percent : 100, camera >= 0 ? camera : 70);
++					}
++					scanout_want = scanout_side(percent, full);
++				}
++			}).detach();
++		}
++	}
++	return scanout_px < full ? scanout_px.load() : 0;
++}
++
++static float
++scanout_scale()
++{
++	const int px = scanout_px, full = scanout_full;
++	return px > 0 && px < full ? (float)px / full : 1.f;
++}
++
++//! From RunFrame(): take a new size and have the compositor compute the lens meshes again.
++static void
++scanout_follow()
++{
++	const int want = scanout_want, now = scanout_px;
++	if (want <= 0 || now < 0 || want == now) {
++		return;
++	}
++	scanout_px = want;
++	ovrd_log("Scanout scaling: eye %d -> %d of %d\n", now, want, scanout_full.load());
++	vr::VREvent_Data_t data = {};
++	vr::VRServerDriverHost()->VendorSpecificEvent(vr::k_unTrackedDeviceIndex_Hmd, vr::VREvent_LensDistortionChanged, data, 0);
++	// The compositor needs about 0.16 s for the new meshes; the plane follows then.
++	std::thread([want] {
++		std::this_thread::sleep_for(std::chrono::milliseconds(165));
++		scanout_publish(want, scanout_full);
++	}).detach();
++}
++
++//! What IVRDriverInput_004 adds to the 003 this driver is built with (its methods follow the older ones).
++struct gaze_data
++{
++	bool active, valid, tracked;
++	vr::HmdVector3_t origin, target;
++};
++class gaze_input : public vr::IVRDriverInput
++{
++public:
++	virtual vr::EVRInputError CreatePoseComponent(vr::PropertyContainerHandle_t, const char *, vr::VRInputComponentHandle_t *) = 0;
++	virtual vr::EVRInputError UpdatePoseComponent(vr::VRInputComponentHandle_t, const vr::HmdMatrix34_t *, double) = 0;
++	virtual vr::EVRInputError CreateEyeTrackingComponent(vr::PropertyContainerHandle_t, const char *, vr::VRInputComponentHandle_t *) = 0;
++	virtual vr::EVRInputError UpdateEyeTrackingComponent(vr::VRInputComponentHandle_t, const gaze_data *, double) = 0;
++};
++static gaze_input *gaze_api;
++
++/*!
++ * A test gaze, to see what follows it before there is an eye tracker: with $HOME/.config/pico4-gaze-test the
++ * gaze sweeps 20 degrees to each side in 6 s, resting 1 s at the ends.
++ */
++void
++CDeviceDriver_Monado::CreateGaze()
++{
++	const char *home = getenv("HOME");
++	if (access((std::string(home != NULL ? home : "/home/steamos") + "/.config/pico4-gaze-test").c_str(), F_OK) != 0) {
++		return;
++	}
++	vr::EVRInitError error = vr::VRInitError_None;
++	gaze_api = (gaze_input *)vr::VRDriverContext()->GetGenericInterface("IVRDriverInput_004", &error);
++	if (gaze_api == NULL || error != vr::VRInitError_None) {
++		gaze_api = NULL;
++		ovrd_log("Test gaze: no IVRDriverInput_004 (%d)\n", (int)error);
++		return;
++	}
++	vr::VRProperties()->SetBoolProperty(m_ulPropertyContainer, (vr::ETrackedDeviceProperty)6009, true); // Prop_SupportsXrEyeGazeInteraction_Bool
++	vr::EVRInputError made = gaze_api->CreateEyeTrackingComponent(m_ulPropertyContainer, "/eyetracking", &m_gaze);
++	ovrd_log("Test gaze: component %d\n", (int)made);
++	if (made != vr::VRInputError_None) {
++		m_gaze = vr::k_ulInvalidInputComponentHandle;
++	}
++}
++
++void
++CDeviceDriver_Monado::UpdateGaze()
++{
++	const auto now = std::chrono::steady_clock::now();
++	if (gaze_api == NULL || m_gaze == vr::k_ulInvalidInputComponentHandle || now - m_gaze_at < std::chrono::milliseconds(11)) {
++		return;
++	}
++	m_gaze_at = now;
++	const double t = std::fmod(std::chrono::duration<double>(now.time_since_epoch()).count(), 6.0);
++	const double side = t < 1 ? -1 : t < 3 ? t - 2 : t < 4 ? 1 : 5 - t; // -1 .. 1
++	const double angle = side * 20 * M_PI / 180;
++	gaze_data gaze = {true, true, true, {{0, 0, 0}}, {{(float)std::sin(angle) * 2, 0, (float)-std::cos(angle) * 2}}};
++	gaze_api->UpdateEyeTrackingComponent(m_gaze, &gaze, 0);
++}
++
+ void
+ CDeviceDriver_Monado::GetWindowBounds(int32_t *pnX, int32_t *pnY, uint32_t *pnWidth, uint32_t *pnHeight)
+ {
+@@ -2483,6 +2770,7 @@
+ 	*pnX = m_xdev->hmd->views[eEye].viewport.x_pixels;
+ 	*pnY = m_xdev->hmd->views[eEye].viewport.y_pixels;
+ 
++	scanout_eye_px((int)*pnHeight);
+ 	ovrd_log("Output Viewport for eye %d: %dx%d offset %dx%d\n", eEye, *pnWidth, *pnHeight, *pnX, *pnY);
+ }
+ 
+@@ -2515,8 +2803,9 @@
+ 	    !pico4_hmd_compute_inverse_distortion(m_xdev, eEye, unChannel, fU, fV, &u, &v)) {
+ 		return false;
+ 	}
+-	pResult->v[0] = u;
+-	pResult->v[1] = v;
++	const float side = scanout_scale();
++	pResult->v[0] = eEye == vr::Eye_Left ? u * side + (1 - side) : u * side;
++	pResult->v[1] = v * side;
+ 	return true;
+ }
+ 
+@@ -2529,6 +2818,12 @@
+ 
+ 	struct xrt_vec2 *rot = m_xdev->hmd->views[eEye].rot.vecs;
+ 
++	// The part of the eye's area that is shown: against the frame's middle, at its top.
++	if (const float side = scanout_scale(); side < 1) {
++		fU = eEye == vr::Eye_Left ? (fU - (1 - side)) / side : fU / side;
++		fV = fV / side;
++	}
++
+ 	// multiply 2x2 rotation matrix with fU, fV scaled to [-1, 1]
+ 	float U = rot[0].x * (fU * 2 - 1) + rot[0].y * (fV * 2 - 1);
+ 	float V = rot[1].x * (fU * 2 - 1) + rot[1].y * (fV * 2 - 1);
+@@ -2771,6 +3066,7 @@
+ void
+ CServerDriver_Monado::RunFrame()
+ {
++	scanout_follow();
+ 	if (m_left) {
+ 		m_left->RunFrame();
+ 	}

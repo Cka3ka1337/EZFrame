@@ -1,0 +1,18 @@
+{
+ "action_manifest_version": 0,
+ "app_key": "steam.client",
+ "category": "steamvr_input",
+ "controller_type": "pico_controller",
+ "name": "Default Steam Input bindings for the PICO 4's controllers",
+ "description": "",
+ "options": {},
+ "simulated_actions": [],
+ "bindings": {
+  "/actions/haptics": {
+   "haptics": [
+    {"output": "/actions/haptics/out/haptic", "path": "/user/hand/left/output/haptic"},
+    {"output": "/actions/haptics/out/haptic", "path": "/user/hand/right/output/haptic"}
+   ]
+  }
+ }
+}

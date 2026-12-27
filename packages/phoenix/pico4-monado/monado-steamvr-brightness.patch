@@ -93,4 +93,4 @@ index 2d07b82..4061c4d 100644
 +			break;
  		case vr::VREvent_EnterStandbyMode:
  		case vr::VREvent_LeaveStandbyMode:
- 			if (pico4_hmd_standby != NULL && m_xhmd != NULL) {
+ 			if (pico4_hmd_standby != NULL && m_xhmd != NULL && event.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd) {

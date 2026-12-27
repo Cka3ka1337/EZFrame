@@ -11,6 +11,7 @@
 #endif
 
 #include "pico4_passthrough.h"
+#include "pico4_night.h"
 #include "pico4_roomview.h"
 #include "pico4_tcam.h"
 
@@ -22,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,6 +33,7 @@ static const int FACTORY[PICO4_PASSTHROUGH_CAMS] = {3, 2};
 //! Who wants frames (pico4_passthrough::streaming).
 #define STREAM_CLIENT 1u
 #define STREAM_ROOMVIEW 2u
+#define STREAM_NIGHT 4u //!< The room view too, but it takes pico-night's frames.
 
 struct pico4_passthrough
 {
@@ -49,6 +52,9 @@ struct pico4_passthrough
 	bool exporting, export_stop;
 	pico4_passthrough_pose_fn pose;
 	void *pose_ctx;
+	char night_path[128];
+	const struct pico4_night *night; //!< pico-night's frames once it has run, else NULL.
+	int64_t night_look_ns;           //!< When to look for them again.
 
 	//! The room view's RGB camera (pico4_passthrough_use_rgb); the fields below guarded by lock.
 	bool rgb;
@@ -202,6 +208,18 @@ pico4_passthrough_streaming(const struct pico4_passthrough *p)
 	return p != NULL && __atomic_load_n(&p->streaming, __ATOMIC_ACQUIRE) != 0;
 }
 
+bool
+pico4_passthrough_rgb_wanted(const struct pico4_passthrough *p)
+{
+	return p != NULL && (__atomic_load_n(&p->streaming, __ATOMIC_ACQUIRE) & ~STREAM_NIGHT) != 0;
+}
+
+void
+pico4_passthrough_night_path(struct pico4_passthrough *p, const char *path)
+{
+	snprintf(p->night_path, sizeof(p->night_path), "%s", path);
+}
+
 void
 pico4_passthrough_push(struct pico4_passthrough *p,
                        const uint16_t *left,
@@ -292,13 +310,63 @@ monotonic_ns(void)
 	return (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
 }
 
-//! Streams the forward pair into the room view's ring while its producer asks for frames.
+//! pico-night's frames while it runs, else NULL.
+static const struct pico4_night *
+night_running(struct pico4_passthrough *p, int64_t now)
+{
+	if (p->night == NULL) {
+		if (now < p->night_look_ns) {
+			return NULL;
+		}
+		p->night_look_ns = now + 500 * 1000000ll;
+		int fd = open(p->night_path[0] != '\0' ? p->night_path : PICO4_NIGHT_PATH, O_RDONLY | O_CLOEXEC);
+		if (fd < 0) {
+			return NULL;
+		}
+		struct stat st;
+		if (fstat(fd, &st) == 0 && st.st_size >= (off_t)sizeof(struct pico4_night)) {
+			void *map = mmap(NULL, sizeof(struct pico4_night), PROT_READ, MAP_SHARED, fd, 0);
+			p->night = map != MAP_FAILED ? map : NULL;
+		}
+		close(fd);
+	}
+	const struct pico4_night *night = p->night;
+	return night != NULL && __atomic_load_n(&night->magic, __ATOMIC_ACQUIRE) == PICO4_NIGHT_MAGIC &&
+	               now - __atomic_load_n(&night->alive_ns, __ATOMIC_ACQUIRE) < PICO4_NIGHT_TIMEOUT_NS
+	           ? night
+	           : NULL;
+}
+
+//! pico-night's newest frame other than @p after as NV12 without colour; false if none comes within 100 ms.
+static bool
+wait_night(const struct pico4_night *night, uint64_t after, uint8_t *nv12, struct pico4_passthrough_frame *out)
+{
+	for (int i = 0; i < 100; i++) {
+		uint64_t n = __atomic_load_n(&night->frames_written, __ATOMIC_ACQUIRE);
+		const struct pico4_night_frame *f = &night->frames[(n > 0 ? n - 1 : 0) % PICO4_NIGHT_FRAMES];
+		if (n != 0 && n != after && __atomic_load_n(&f->sequence, __ATOMIC_ACQUIRE) == n) {
+			out->timestamp_ns = f->timestamp_ns;
+			out->exposure_us = f->exposure_us;
+			memcpy(nv12, f->luma, sizeof(f->luma));
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+			if (__atomic_load_n(&f->sequence, __ATOMIC_RELAXED) == n) {
+				memset(nv12 + sizeof(f->luma), 128, sizeof(f->luma) / 2);
+				out->sequence = n;
+				return true;
+			}
+		}
+		usleep(1000);
+	}
+	return false;
+}
+
+//! Streams the forward pair, or what stands in for it, into the room view's ring while its producer asks for frames.
 static void *
 export_run(void *arg)
 {
 	struct pico4_passthrough *p = arg;
 	struct pico4_roomview *rv = p->roomview;
-	uint64_t after = 0;
+	uint64_t after = 0, night_after = 0;
 	if (p->rgb) {
 		// An RGB frame (8 MB of samples) converts in about 10 ms on the Cortex-A77 cores 4-6 and
 		// in 22 ms on the little cores at their usual clock (measured): longer than a frame's 20 ms.
@@ -310,10 +378,19 @@ export_run(void *arg)
 		pthread_setaffinity_np(pthread_self(), sizeof(big), &big);
 	}
 	while (!__atomic_load_n(&p->export_stop, __ATOMIC_ACQUIRE)) {
-		int64_t seen = __atomic_load_n(&rv->producer_ns, __ATOMIC_ACQUIRE);
+		int64_t seen = __atomic_load_n(&rv->producer_ns, __ATOMIC_ACQUIRE), now = monotonic_ns();
 		bool want = __atomic_load_n(&rv->requested, __ATOMIC_ACQUIRE) != 0 &&
-		            monotonic_ns() - seen < PICO4_ROOMVIEW_PRODUCER_TIMEOUT_NS;
-		set_stream_bit(p, STREAM_ROOMVIEW, want);
+		            now - seen < PICO4_ROOMVIEW_PRODUCER_TIMEOUT_NS;
+		// Night vision comes in the RGB camera's shape: only where that camera is the room view's.
+		const struct pico4_night *night = p->rgb ? night_running(p, now) : NULL;
+		set_stream_bit(p, STREAM_NIGHT, want && night != NULL);
+		set_stream_bit(p, STREAM_ROOMVIEW, want && night == NULL);
+		if (p->rgb && (!want || night != NULL) && pico4_passthrough_rgb_busy(p)) {
+			// Handed over just before, and nobody converts it any more: the camera gets its buffer back.
+			pthread_mutex_lock(&p->lock);
+			__atomic_store_n(&p->rgb_pending, false, __ATOMIC_RELEASE);
+			pthread_mutex_unlock(&p->lock);
+		}
 		if (!want) {
 			usleep(50 * 1000);
 			continue;
@@ -323,18 +400,21 @@ export_run(void *arg)
 		__atomic_store_n(&f->sequence, 0, __ATOMIC_RELEASE);
 		__atomic_thread_fence(__ATOMIC_SEQ_CST);
 		struct pico4_passthrough_frame frame;
-		if (p->rgb ? !wait_rgb(p, after, 200, f->pixels, &frame)
-		           : !pico4_passthrough_wait(p, after, 200, f->pixels, p->info.width, &frame)) {
+		if (night != NULL ? !wait_night(night, night_after, f->pixels, &frame)
+		    : p->rgb      ? !wait_rgb(p, after, 200, f->pixels, &frame)
+		                  : !pico4_passthrough_wait(p, after, 200, f->pixels, p->info.width, &frame)) {
 			continue;
 		}
-		after = frame.sequence;
+		*(night != NULL ? &night_after : &after) = frame.sequence;
 		f->timestamp_ns = frame.timestamp_ns;
 		f->exposure_us = frame.exposure_us;
 		f->pose_valid = p->pose != NULL && p->pose(p->pose_ctx, frame.timestamp_ns, f->tracking_from_head);
-		__atomic_store_n(&f->sequence, frame.sequence, __ATOMIC_RELEASE);
+		// The sources count for themselves; a reader needs one count that only grows.
+		__atomic_store_n(&f->sequence, n + 1, __ATOMIC_RELEASE);
 		__atomic_store_n(&rv->frames_written, n + 1, __ATOMIC_RELEASE);
 	}
 	set_stream_bit(p, STREAM_ROOMVIEW, false);
+	set_stream_bit(p, STREAM_NIGHT, false);
 	return NULL;
 }
 
@@ -465,7 +545,7 @@ pico4_passthrough_push_rgb(struct pico4_passthrough *p,
                            int64_t sof_ns,
                            uint32_t exposure_us)
 {
-	if (p == NULL || !p->rgb || !pico4_passthrough_streaming(p)) {
+	if (p == NULL || !p->rgb || !pico4_passthrough_rgb_wanted(p)) {
 		return false;
 	}
 	// The export thread holds the lock only for its bookkeeping, never while it converts.
@@ -672,6 +752,9 @@ pico4_passthrough_destroy(struct pico4_passthrough **pp)
 		__atomic_store_n(&p->export_stop, true, __ATOMIC_RELEASE);
 		pthread_join(p->export_thread, NULL);
 		munmap(p->roomview, sizeof(*p->roomview));
+	}
+	if (p->night != NULL) {
+		munmap((void *)p->night, sizeof(*p->night));
 	}
 	pthread_mutex_destroy(&p->lock);
 	pthread_cond_destroy(&p->cond);
