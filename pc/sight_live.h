@@ -250,7 +250,7 @@ struct Watch
 		}
 		// эталон от другой расстановки или его нет
 		if (look.ok) {
-			s.err = std::hypot(s.err, 2.);
+			s.err = std::hypot(s.err, 5.); // сами точки обещают меньше, чем выходит против калибровки через контроллер
 		}
 		if (!look.ok) {
 			s.err = std::hypot(s.err, 30.);
@@ -274,7 +274,7 @@ struct Watch
 		} else { // калибровку по трекеру трогать, только если все четыре станции с разных мест минуту подряд говорят
 				 // одно и то же (мир станций сменился: три станции, 20 с)
 			const bool sure = s.err < 10 && s.stations >= (l.rebased ? 3 : 4) && s.spread > .2,
-					   off = d > std::max(l.rebased ? 12. : 15., 2.2 * s.err) || deg > std::max(.6, 4 * s.yaw);
+					   off = d > std::max(l.rebased ? 15. : 20., 2.5 * s.err) || deg > std::max(.6, 4 * s.yaw);
 			double g = 0;
 			if (!sure || !off) {
 				claimed = -1;
