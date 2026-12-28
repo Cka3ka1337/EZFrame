@@ -10,3 +10,5 @@ work/
 pc/picohands/bin/
 pc/picohands/resources/rendermodels/
 pc/test/
+pc/mask/picomask/bin/
+pc/out/

@@ -5,15 +5,27 @@
 не меняются. Потом включите ключ dark в настройках драйвера.
 """
 
+import json
+import os
 import shutil
+import sys
+from pathlib import Path
 
 import numpy as np
-from install import DRIVER, steamvr
 from PIL import Image
+
+# Папка драйвера: своя или та, куда его положил установщик (первый параметр).
+DRIVER = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / "picohands"
 
 # Буквы и значки на кнопках остаются светлыми: место и радиус на картинке 1024 на 1024, с какой яркости и по какую.
 SIGNS = ((630, 152, 40, 135, 170), (721, 362, 40, 135, 170), (933, 207, 32, 171, 184))
 RING = (937, 317, 33)  # цветное кольцо кнопки сохраняет свой цвет
+
+
+def steamvr() -> Path:
+    """Папка SteamVR: её помнит сама OpenVR."""
+    paths = Path(os.environ["LOCALAPPDATA"]) / "openvr" / "openvrpaths.vrpath"
+    return Path(json.loads(paths.read_text(encoding="utf-8"))["runtime"][0])
 
 
 def repaint(image: np.ndarray) -> np.ndarray:

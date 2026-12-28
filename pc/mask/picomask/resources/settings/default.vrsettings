@@ -1,0 +1,11 @@
+{
+	"driver_picomask": {
+		"enable": true,
+		"mask": true,
+		"lens_deg": 52.0,
+		"fov_left": 0,
+		"fov_right": 0,
+		"fov_top": 0,
+		"fov_bottom": 0
+	}
+}
