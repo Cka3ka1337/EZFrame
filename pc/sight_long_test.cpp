@@ -194,6 +194,15 @@ int main(int c, char **v)
 		ck("исправлено", o.fixed > 0 && o.end < 9);
 	}
 	{
+		puts("== карта шлема съехала на 1,5 см");
+		Shift J;
+		J.r = {};
+		J.t = {.012, 0, .009};
+		const Out o = play("", v[1], &T, "т", &J, total * .1);
+		snprintf(b, sizeof b, "исправлено через %.0f с, в конце %.1f мм", o.fixed, o.end);
+		ck("исправлено", o.fixed > 0 && o.end < 9);
+	}
+	{
 		puts("== калибровки нет");
 		const Out o = play("", v[1], nullptr, "", nullptr, 0);
 		snprintf(b, sizeof b, "в конце %.1f мм, поправок %d", o.end, o.applied);

@@ -219,7 +219,7 @@ struct Watch
 			c.y -= .5;
 			double g = 0;
 			const bool odd = n.ok && n.stations >= 3 && n.err < 12 &&
-							 apart(s.m, n.m, c, &g) > std::max(15., 2.5 * std::hypot(n.err, s.err));
+							 apart(s.m, n.m, c, &g) > std::max(10., 2. * std::hypot(n.err, s.err));
 			if (!odd) {
 				strange = -1;
 			} else if (strange < 0) {
@@ -271,17 +271,17 @@ struct Watch
 		} else if (ours) {
 			go_ = s.err < 14 && (d > std::max(10., 2.2 * s.err) || deg > std::max(.3, 3 * s.yaw) ||
 								 (s.err < sv->pos * .85 && (d > 1.5 || deg > .03)));
-		} else { // калибровку по трекеру трогать, только если все четыре станции с разных мест минуту подряд говорят
-				 // одно и то же (мир станций сменился: три станции, 20 с)
+		} else { // калибровку по трекеру трогать, только если все четыре станции с разных мест минуту-две подряд
+				 // говорят одно и то же (мир станций сменился: три станции, 30 с)
 			const bool sure = s.err < 10 && s.stations >= (l.rebased ? 3 : 4) && s.spread > .2,
-					   off = d > std::max(l.rebased ? 15. : 20., 2.5 * s.err) || deg > std::max(.6, 4 * s.yaw);
+					   off = d > std::max(10., 1.3 * s.err) || deg > std::max(.35, 4 * s.yaw);
 			double g = 0;
 			if (!sure || !off) {
 				claimed = -1;
 			} else if (claimed < 0 || apart(plea, s.m, low, &g) > 6) {
 				claimed = now, plea = s.m;
 			} else {
-				go_ = now - claimed > (l.rebased ? 20 : 60);
+				go_ = now - claimed > (l.rebased ? 30 : d > 20 || deg > .6 ? 60 : 120); // явный сдвиг быстрее
 			}
 		}
 		if (go_) {
